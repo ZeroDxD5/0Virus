@@ -133,19 +133,24 @@ object ShareAndPdfExporter {
         }
 
         val maxContentWidth = PAGE_WIDTH - (MARGIN * 2)
-        val formattedDate = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
-            .format(Date(record.timestampMillis))
+        val formattedDate = formatExactDateTime(record.timestampMillis)
+        val sha256 = extractSha256(record)
 
         // Encabezado
         canvas.drawText("0Virus — Reporte de Seguridad Móvil", MARGIN, y, titlePaint)
         y += 18f
-        canvas.drawText("Generado localmente (100% offline) · v${BuildConfig.VERSION_NAME} · $formattedDate", MARGIN, y, subtitlePaint)
+        canvas.drawText(
+            "Versión 0Virus: v${BuildConfig.APP_VERSION_NAME} · Fecha exacta: $formattedDate (100% offline)",
+            MARGIN,
+            y,
+            subtitlePaint
+        )
         y += 14f
         canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
         y += 22f
 
         // Badge de nivel de riesgo
-        val badgeLabel = "${record.riskLevelEnum().label.uppercase()} · Riesgo ${record.riskScore}/100"
+        val badgeLabel = "${record.riskLevelEnum().label.uppercase()} · Puntaje de riesgo ${record.riskScore}/100"
         val badgeWidth = badgeTextPaint.measureText(badgeLabel) + 24f
         canvas.drawRoundRect(MARGIN, y - 15f, MARGIN + badgeWidth, y + 7f, 6f, 6f, badgePaint)
         canvas.drawText(badgeLabel, MARGIN + 12f, y, badgeTextPaint)
@@ -155,15 +160,21 @@ object ShareAndPdfExporter {
         canvas.drawText("Categoría: ${record.categoryEnum().label}", MARGIN, y, sectionPaint)
         y += 18f
         drawWrappedText("Título: ${record.title}", bodyPaint, maxContentWidth)
-        drawWrappedText("Objetivo: ${record.target}", bodyPaint, maxContentWidth)
+        drawWrappedText("Fecha y hora exacta: $formattedDate", bodyPaint, maxContentWidth)
+        drawWrappedText("Versión de 0Virus: v${BuildConfig.APP_VERSION_NAME}", bodyPaint, maxContentWidth)
+        drawWrappedText("Objetivo analizado: ${record.target}", bodyPaint, maxContentWidth)
+        if (sha256 != null) {
+            drawWrappedText("Hash SHA-256 completo: $sha256", bodyPaint, maxContentWidth)
+        }
+        drawWrappedText("Puntaje de riesgo: ${record.riskScore}/100 (${record.riskLevelEnum().label})", bodyPaint, maxContentWidth)
         drawWrappedText("Resumen: ${record.summary}", bodyPaint, maxContentWidth)
         y += 10f
         canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
         y += 20f
 
-        // Detalle completo
+        // Detalle completo (motores y hallazgos)
         ensureSpace(24f)
-        canvas.drawText("Detalle técnico y hallazgos", MARGIN, y, sectionPaint)
+        canvas.drawText("Motores de análisis y detalle técnico completo", MARGIN, y, sectionPaint)
         y += 18f
         drawWrappedText(record.detailsText, bodyPaint, maxContentWidth)
 
@@ -181,18 +192,34 @@ object ShareAndPdfExporter {
         )
     }
 
-    fun buildShareSummaryText(record: ScanHistoryEntity): String {
-        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-            .format(Date(record.timestampMillis))
+    fun formatExactDateTime(timestampMillis: Long): String =
+        SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date(timestampMillis))
+
+    fun extractSha256(record: ScanHistoryEntity): String? {
+        val shaRegex = Regex("""\b([a-fA-F0-9]{64})\b""")
+        val fromTarget = shaRegex.find(record.target)?.groupValues?.getOrNull(1)
+        if (fromTarget != null) return fromTarget.lowercase(Locale.ROOT)
+        return shaRegex.find(record.detailsText)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+    }
+
+    fun buildShareSummaryText(
+        record: ScanHistoryEntity,
+        appVersion: String = BuildConfig.APP_VERSION_NAME
+    ): String {
+        val dateStr = formatExactDateTime(record.timestampMillis)
+        val sha256 = extractSha256(record)
         return buildString {
-            appendLine("*0Virus — Reporte de Seguridad*")
-            appendLine("Fecha: $dateStr")
-            appendLine("Tipo: ${record.categoryEnum().label}")
-            appendLine("Resultado: *${record.riskLevelEnum().label}* (Riesgo ${record.riskScore}/100)")
-            appendLine("Objetivo: ${record.target}")
+            appendLine("*0Virus v$appVersion — Reporte de Seguridad*")
+            appendLine("Fecha y hora: $dateStr")
+            appendLine("Categoría: ${record.categoryEnum().label}")
+            appendLine("Resultado: *${record.riskLevelEnum().label}* (Puntaje de riesgo: ${record.riskScore}/100)")
+            appendLine("Objetivo analizado: ${record.target}")
+            if (sha256 != null) {
+                appendLine("SHA-256: $sha256")
+            }
             appendLine("Resumen: ${record.summary}")
             appendLine()
-            append(record.detailsText.take(1200))
+            append(record.detailsText.trim())
         }
     }
 

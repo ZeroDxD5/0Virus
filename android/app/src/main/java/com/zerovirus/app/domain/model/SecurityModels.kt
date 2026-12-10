@@ -115,6 +115,12 @@ enum class AppAuditFilter(val label: String) {
     }
 }
 
+enum class AppAuditSort(val label: String) {
+    HIGHEST_RISK("Mayor riesgo"),
+    MOST_PERMISSIONS("Más permisos"),
+    ALPHABETICAL("Alfabético A-Z")
+}
+
 data class InstalledAppGroup(
     val id: String,
     val title: String,
@@ -126,6 +132,38 @@ data class InstalledAppGroup(
 object AppAuditOrganizer {
     fun filterApps(apps: List<InstalledAppAudit>, filter: AppAuditFilter): List<InstalledAppAudit> =
         apps.filter { filter.matches(it) }
+
+    fun filterAndSortApps(
+        apps: List<InstalledAppAudit>,
+        filter: AppAuditFilter,
+        query: String = "",
+        sort: AppAuditSort = AppAuditSort.HIGHEST_RISK
+    ): List<InstalledAppAudit> {
+        val cleanQuery = query.trim().lowercase()
+        val filtered = apps.filter { app ->
+            filter.matches(app) && (
+                cleanQuery.isBlank() ||
+                    app.appName.lowercase().contains(cleanQuery) ||
+                    app.packageName.lowercase().contains(cleanQuery)
+                )
+        }
+        return when (sort) {
+            AppAuditSort.HIGHEST_RISK -> filtered.sortedWith(
+                compareByDescending<InstalledAppAudit> { it.riskScore }
+                    .thenByDescending { it.sensitivePermissions.size }
+                    .thenBy { it.appName.lowercase() }
+            )
+            AppAuditSort.MOST_PERMISSIONS -> filtered.sortedWith(
+                compareByDescending<InstalledAppAudit> { it.sensitivePermissions.size }
+                    .thenByDescending { it.riskScore }
+                    .thenBy { it.appName.lowercase() }
+            )
+            AppAuditSort.ALPHABETICAL -> filtered.sortedWith(
+                compareBy<InstalledAppAudit> { it.appName.lowercase() }
+                    .thenBy { it.packageName.lowercase() }
+            )
+        }
+    }
 
     fun countByFilter(apps: List<InstalledAppAudit>): Map<AppAuditFilter, Int> =
         AppAuditFilter.entries.associateWith { filter -> apps.count { filter.matches(it) } }

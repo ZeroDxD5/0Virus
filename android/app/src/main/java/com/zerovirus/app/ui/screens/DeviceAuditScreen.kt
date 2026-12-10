@@ -22,9 +22,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.TrendingDown
+import androidx.compose.material.icons.rounded.TrendingFlat
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -32,9 +37,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,25 +56,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zerovirus.app.data.local.AllowlistMatcher
+import com.zerovirus.app.data.local.DeviceHealthHistoryEntity
+import com.zerovirus.app.data.local.DeviceHealthTrendCalculator
+import com.zerovirus.app.data.local.HealthTrendDirection
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
 import com.zerovirus.app.data.local.TrustedItemEntity
 import com.zerovirus.app.data.local.TrustedItemType
 import com.zerovirus.app.domain.model.AppAuditFilter
 import com.zerovirus.app.domain.model.AppAuditOrganizer
+import com.zerovirus.app.domain.model.AppAuditSort
 import com.zerovirus.app.domain.model.DeviceAuditResult
 import com.zerovirus.app.domain.model.InstalledAppAudit
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.ui.components.AddToAllowlistDialog
 import com.zerovirus.app.ui.components.RiskStatusBanner
 import com.zerovirus.app.ui.components.riskColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DeviceAuditScreen(
     isLoading: Boolean,
     result: DeviceAuditResult?,
+    healthHistory: List<DeviceHealthHistoryEntity>,
     lastHistoryRecord: ScanHistoryEntity?,
     trustedItems: List<TrustedItemEntity>,
     themeMode: ThemeMode,
@@ -80,16 +97,27 @@ fun DeviceAuditScreen(
     var selectedFilter by rememberSaveable(result?.auditedAtMillis) {
         mutableStateOf(AppAuditFilter.ALL)
     }
+    var selectedSort by rememberSaveable { mutableStateOf(AppAuditSort.HIGHEST_RISK) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var appPendingTrust by remember { mutableStateOf<InstalledAppAudit?>(null) }
 
     val categoryCounts = remember(result) {
         AppAuditOrganizer.countByFilter(result?.flaggedApps.orEmpty())
     }
-    val filteredApps = remember(result, selectedFilter) {
-        AppAuditOrganizer.filterApps(result?.flaggedApps.orEmpty(), selectedFilter)
+    val filteredAndSortedApps = remember(result, selectedFilter, searchQuery, selectedSort) {
+        AppAuditOrganizer.filterAndSortApps(
+            apps = result?.flaggedApps.orEmpty(),
+            filter = selectedFilter,
+            query = searchQuery,
+            sort = selectedSort
+        )
     }
-    val groupedApps = remember(filteredApps) {
-        AppAuditOrganizer.groupApps(filteredApps)
+    val groupedApps = remember(filteredAndSortedApps, selectedSort) {
+        if (selectedSort == AppAuditSort.HIGHEST_RISK) {
+            AppAuditOrganizer.groupApps(filteredAndSortedApps)
+        } else {
+            emptyList()
+        }
     }
 
     LazyColumn(
@@ -131,6 +159,15 @@ fun DeviceAuditScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (result == null) "Iniciar diagnóstico del dispositivo" else "Volver a diagnosticar")
                 }
+            }
+        }
+
+        if (healthHistory.isNotEmpty()) {
+            item {
+                DeviceHealthHistoryCard(
+                    history = healthHistory,
+                    themeMode = themeMode
+                )
             }
         }
 
@@ -272,6 +309,23 @@ fun DeviceAuditScreen(
                     }
 
                     if (result.flaggedApps.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            label = { Text("Buscar por nombre de app o paquete") },
+                            placeholder = { Text("ej. whatsapp o com.ejemplo") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Limpiar búsqueda")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AppAuditFilter.entries) { filter ->
                                 val count = categoryCounts[filter] ?: 0
@@ -280,6 +334,26 @@ fun DeviceAuditScreen(
                                     onClick = { selectedFilter = filter },
                                     label = { Text("${filter.label} ($count)") }
                                 )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Orden:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(AppAuditSort.entries) { sortOption ->
+                                    FilterChip(
+                                        selected = selectedSort == sortOption,
+                                        onClick = { selectedSort = sortOption },
+                                        label = { Text(sortOption.label) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -299,21 +373,25 @@ fun DeviceAuditScreen(
                         )
                     }
                 }
-            } else if (groupedApps.isEmpty()) {
+            } else if (filteredAndSortedApps.isEmpty()) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Text(
-                            text = "No hay aplicaciones en la categoría '${selectedFilter.label}'.",
+                            text = if (searchQuery.isNotBlank()) {
+                                "Ninguna aplicación coincide con '$searchQuery' en '${selectedFilter.label}'."
+                            } else {
+                                "No hay aplicaciones en la categoría '${selectedFilter.label}'."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
                         )
                     }
                 }
-            } else {
+            } else if (selectedSort == AppAuditSort.HIGHEST_RISK) {
                 groupedApps.forEach { group ->
                     item(key = "header_${group.id}") {
                         val (groupAccent, groupContainer) = riskColors(group.severity, themeMode)
@@ -378,6 +456,34 @@ fun DeviceAuditScreen(
                         )
                     }
                 }
+            } else {
+                item(key = "sorted_summary_header") {
+                    Text(
+                        text = "${filteredAndSortedApps.size} apps · ordenadas por ${selectedSort.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                items(filteredAndSortedApps, key = { "sorted_${it.packageName}" }) { appAudit ->
+                    val trustedMatch = AllowlistMatcher.matchApp(appAudit.packageName, trustedItems)
+                    AuditedAppCard(
+                        appAudit = appAudit,
+                        trustedMatch = trustedMatch,
+                        themeMode = themeMode,
+                        onInspectPermissions = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${appAudit.packageName}")
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        onTrustApp = { appPendingTrust = appAudit },
+                        onRemoveTrust = {
+                            if (trustedMatch != null) onRemoveFromAllowlist(trustedMatch.key)
+                        }
+                    )
+                }
             }
         }
     }
@@ -397,6 +503,131 @@ fun DeviceAuditScreen(
                 appPendingTrust = null
             }
         )
+    }
+}
+
+@Composable
+private fun DeviceHealthHistoryCard(
+    history: List<DeviceHealthHistoryEntity>,
+    themeMode: ThemeMode
+) {
+    val latest = history.first()
+    val previous = history.getOrNull(1)
+    val comparison = remember(latest, previous) {
+        DeviceHealthTrendCalculator.compare(latest, previous)
+    }
+
+    val trendRiskLevel = when (comparison.direction) {
+        HealthTrendDirection.IMPROVED -> RiskLevel.SEGURO
+        HealthTrendDirection.WORSENED -> RiskLevel.PELIGROSO
+        HealthTrendDirection.UNCHANGED -> RiskLevel.PRECAUCION
+        HealthTrendDirection.FIRST -> RiskLevel.SEGURO
+    }
+    val (trendAccent, trendBg) = riskColors(trendRiskLevel, themeMode)
+    val trendIcon = when (comparison.direction) {
+        HealthTrendDirection.IMPROVED -> Icons.Rounded.TrendingUp
+        HealthTrendDirection.WORSENED -> Icons.Rounded.TrendingDown
+        HealthTrendDirection.UNCHANGED, HealthTrendDirection.FIRST -> Icons.Rounded.TrendingFlat
+    }
+    val dateFormat = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Historial de salud del equipo",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(trendBg)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = trendIcon,
+                        contentDescription = null,
+                        tint = trendAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = comparison.direction.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = trendAccent
+                    )
+                }
+            }
+
+            Text(
+                text = comparison.summaryText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = trendAccent,
+                fontWeight = FontWeight.Medium
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                history.take(5).forEachIndexed { index, entry ->
+                    val entryLevel = when {
+                        entry.securityScore >= 82 -> RiskLevel.SEGURO
+                        entry.securityScore >= 55 -> RiskLevel.PRECAUCION
+                        else -> RiskLevel.PELIGROSO
+                    }
+                    val (scoreAccent, scoreBg) = riskColors(entryLevel, themeMode)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${if (index == 0) "Actual · " else ""}${dateFormat.format(Date(entry.timestampMillis))}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Text(
+                                text = "${entry.highRiskAppsCount} alto riesgo · ${entry.networkStatusLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(scoreBg)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${entry.securityScore}/100",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = scoreAccent
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -496,7 +727,7 @@ private fun AuditedAppCard(
 
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Permisos: ${appAudit.sensitivePermissions.joinToString(", ") { it.label }}",
+                text = "Permisos (${appAudit.sensitivePermissions.size}): ${appAudit.sensitivePermissions.joinToString(", ") { it.label }}",
                 style = MaterialTheme.typography.bodyMedium
             )
 

@@ -1,15 +1,23 @@
 package com.zerovirus.app.ui.navigation
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -22,16 +30,20 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.zerovirus.app.BuildConfig
+import com.zerovirus.app.data.local.ReleaseNotesCatalog
 import com.zerovirus.app.ui.MainViewModel
 import com.zerovirus.app.ui.components.ExportReportSheet
 import com.zerovirus.app.ui.screens.AllowlistScreen
@@ -65,7 +77,9 @@ fun ZeroVirusAppScaffold(
     val currentRoute = backStackEntry?.destination?.route
 
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val deviceHealthHistory by viewModel.deviceHealthHistory.collectAsStateWithLifecycle()
     val trustedItems by viewModel.trustedItems.collectAsStateWithLifecycle()
     val threatSignatureCount by viewModel.threatSignatureCount.collectAsStateWithLifecycle()
     val linkInput by viewModel.linkInput.collectAsStateWithLifecycle()
@@ -221,6 +235,7 @@ fun ZeroVirusAppScaffold(
                 DeviceAuditScreen(
                     isLoading = deviceLoading,
                     result = deviceResult,
+                    healthHistory = deviceHealthHistory,
                     lastHistoryRecord = lastAuditRecord,
                     trustedItems = trustedItems,
                     themeMode = themeMode,
@@ -284,6 +299,50 @@ fun ZeroVirusAppScaffold(
         ExportReportSheet(
             record = record,
             onDismiss = viewModel::closeExportSheet
+        )
+    }
+
+    if (showWhatsNew) {
+        val version = BuildConfig.APP_VERSION_NAME
+        val highlights = ReleaseNotesCatalog.highlightsForVersion(version)
+        AlertDialog(
+            onDismissRequest = viewModel::dismissWhatsNew,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.NewReleases,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "Novedades en 0Virus v$version",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    highlights.forEach { note ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                text = "•",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::dismissWhatsNew) {
+                    Text("Entendido")
+                }
+            }
         )
     }
 }

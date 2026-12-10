@@ -4,8 +4,10 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zerovirus.app.BuildConfig
 import com.zerovirus.app.ZeroVirusApp
 import com.zerovirus.app.data.local.AllowlistMatcher
+import com.zerovirus.app.data.local.DeviceHealthHistoryEntity
 import com.zerovirus.app.data.local.KnownThreatsRepository
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
@@ -61,12 +63,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val wifiDao = app.database.wifiNetworkDao()
     private val trustedDao = app.database.trustedItemDao()
     private val signatureDao = app.database.threatSignatureDao()
+    private val deviceHealthDao = app.database.deviceHealthHistoryDao()
     private var lastAutoRecordedSsid: String? = null
     private var folderScanJob: Job? = null
 
     val themeMode: StateFlow<ThemeMode> = app.themePreferences.themeMode
 
+    private val _showWhatsNew = MutableStateFlow(
+        app.themePreferences.shouldShowWhatsNew(BuildConfig.APP_VERSION_NAME)
+    )
+    val showWhatsNew: StateFlow<Boolean> = _showWhatsNew.asStateFlow()
+
     val history: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val deviceHealthHistory: StateFlow<List<DeviceHealthHistoryEntity>> = deviceHealthDao.observeRecent()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val savedWifiNetworks: StateFlow<List<WifiNetworkEntity>> = wifiDao.observeAll()
@@ -146,6 +157,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: ThemeMode) {
         app.themePreferences.setThemeMode(mode)
+    }
+
+    fun dismissWhatsNew() {
+        app.themePreferences.markVersionSeen(BuildConfig.APP_VERSION_NAME)
+        _showWhatsNew.value = false
     }
 
     fun updateLinkInput(value: String) {
@@ -401,7 +417,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return ScanHistoryEntity(
             category = ScanCategory.FILE_APK.name,
             title = if (result.isApk) "Escaneo APK: ${result.fileName}" else "Escaneo archivo: ${result.fileName}",
-            target = "SHA-256: ${result.sha256}",
+            target = "${result.fileName} · SHA-256: ${result.sha256}",
             riskLevel = result.riskLevel.name,
             riskScore = result.riskScore,
             summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${formatBytes(result.fileSizeBytes)}",
@@ -453,11 +469,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = app.deviceAuditor.runAudit()
                 _deviceAuditResult.value = result
 
+                val netAudit = runCatching {
+                    app.wifiNetworkAuditor.inspectCurrentNetwork()
+                }.getOrNull()
+                val netLabel = when {
+                    netAudit == null -> "Estado de red no disponible"
+                    netAudit.transportType == NetworkTransportType.WIFI ->
+                        "Wi-Fi (${netAudit.securityType.label})"
+                    else -> "${netAudit.transportType.label} (${netAudit.riskLevel.label})"
+                }
+                val netRisk = netAudit?.riskLevel?.name ?: RiskLevel.PRECAUCION.name
+                val highRiskApps = result.flaggedApps.count { it.riskLevel == RiskLevel.PELIGROSO }
+
+                deviceHealthDao.insert(
+                    DeviceHealthHistoryEntity(
+                        timestampMillis = result.auditedAtMillis,
+                        securityScore = result.securityScore,
+                        highRiskAppsCount = highRiskApps,
+                        flaggedAppsCount = result.flaggedAppsCount,
+                        networkStatusLabel = netLabel,
+                        networkRiskLevel = netRisk
+                    )
+                )
+                deviceHealthDao.trimOld()
+
                 val details = buildString {
                     appendLine("Equipo: ${result.deviceModel}")
                     appendLine("Android ${result.androidVersion} (API ${result.apiLevel}) | Parche: ${result.securityPatch}")
                     appendLine("Puntaje de seguridad: ${result.securityScore}/100")
-                    appendLine("Apps analizadas: ${result.totalAppsScanned} | Apps con alertas: ${result.flaggedAppsCount}")
+                    appendLine("Red actual: $netLabel")
+                    appendLine("Apps analizadas: ${result.totalAppsScanned} | Apps con alertas: ${result.flaggedAppsCount} (Alto riesgo: $highRiskApps)")
                     appendLine()
                     appendLine("Controles del sistema:")
                     result.settingChecks.forEach { check ->

@@ -2,21 +2,30 @@ package com.zerovirus.app
 
 import com.zerovirus.app.domain.model.AppAuditFilter
 import com.zerovirus.app.domain.model.AppAuditOrganizer
+import com.zerovirus.app.domain.model.AppAuditSort
 import com.zerovirus.app.domain.model.InstalledAppAudit
 import com.zerovirus.app.domain.model.RiskLevel
+import com.zerovirus.app.domain.model.SensitivePermissionMatch
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DeviceAuditFilterTest {
 
+    private fun perm(name: String) = SensitivePermissionMatch(
+        permission = "android.permission.$name",
+        label = name,
+        description = name,
+        severity = RiskLevel.PRECAUCION
+    )
+
     private val sampleApps = listOf(
         InstalledAppAudit(
-            appName = "App Bancaria Sospechosa",
+            appName = "Zeta Bancaria Sospechosa",
             packageName = "com.example.dropper",
             versionName = "1.0",
             isSystemApp = false,
             installerPackage = null,
-            sensitivePermissions = emptyList(),
+            sensitivePermissions = listOf(perm("A")),
             riskScore = 75,
             riskLevel = RiskLevel.PELIGROSO,
             heuristicNotes = emptyList()
@@ -27,18 +36,18 @@ class DeviceAuditFilterTest {
             versionName = "2.1",
             isSystemApp = true,
             installerPackage = "com.android.vending",
-            sensitivePermissions = emptyList(),
+            sensitivePermissions = listOf(perm("A"), perm("B")),
             riskScore = 55,
             riskLevel = RiskLevel.PELIGROSO,
             heuristicNotes = emptyList()
         ),
         InstalledAppAudit(
-            appName = "Utilidad de Usuario",
+            appName = "Alfa Utilidad de Usuario",
             packageName = "com.example.notes",
             versionName = "3.0",
             isSystemApp = false,
             installerPackage = "com.android.vending",
-            sensitivePermissions = emptyList(),
+            sensitivePermissions = listOf(perm("A"), perm("B"), perm("C")),
             riskScore = 24,
             riskLevel = RiskLevel.PRECAUCION,
             heuristicNotes = emptyList()
@@ -82,4 +91,39 @@ class DeviceAuditFilterTest {
         val onlyHigh = AppAuditOrganizer.filterApps(sampleApps, AppAuditFilter.HIGH_RISK)
         assertEquals(2, onlyHigh.size)
     }
+
+    @Test
+    fun `searches by name or package and sorts combined with category filters`() {
+        val byPackage = AppAuditOrganizer.filterAndSortApps(
+            apps = sampleApps,
+            filter = AppAuditFilter.USER,
+            query = "com.example.notes",
+            sort = AppAuditSort.HIGHEST_RISK
+        )
+        assertEquals(1, byPackage.size)
+        assertEquals("com.example.notes", byPackage.first().packageName)
+
+        val byMostPermissions = AppAuditOrganizer.filterAndSortApps(
+            apps = sampleApps,
+            filter = AppAuditFilter.ALL,
+            query = "",
+            sort = AppAuditSort.MOST_PERMISSIONS
+        )
+        assertEquals(
+            listOf("com.example.notes", "com.oem.telemetry", "com.example.dropper", "com.oem.assistant"),
+            byMostPermissions.map { it.packageName }
+        )
+
+        val alphabeticalUser = AppAuditOrganizer.filterAndSortApps(
+            apps = sampleApps,
+            filter = AppAuditFilter.USER,
+            query = "",
+            sort = AppAuditSort.ALPHABETICAL
+        )
+        assertEquals(
+            listOf("Alfa Utilidad de Usuario", "Zeta Bancaria Sospechosa"),
+            alphabeticalUser.map { it.appName }
+        )
+    }
 }
+
