@@ -15,10 +15,10 @@ val localProps = Properties().apply {
 }
 
 fun readConfigValue(key: String, defaultValue: String): String {
+    val fromEnv = System.getenv(key)?.takeIf { it.isNotBlank() }
     val fromGradleProp = project.findProperty(key)?.toString()?.takeIf { it.isNotBlank() }
     val fromLocalProp = localProps.getProperty(key)?.takeIf { it.isNotBlank() }
-    val fromEnv = System.getenv(key)?.takeIf { it.isNotBlank() }
-    return fromGradleProp ?: fromLocalProp ?: fromEnv ?: defaultValue
+    return fromEnv ?: fromGradleProp ?: fromLocalProp ?: defaultValue
 }
 
 fun String.escapeBuildConfig(): String =

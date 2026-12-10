@@ -79,7 +79,7 @@ fun UpdateScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Versión instalada: ${BuildConfig.VERSION_NAME} (código ${BuildConfig.APP_VERSION_CODE})",
+                        text = "Versión instalada: ${BuildConfig.APP_VERSION_NAME} (código ${BuildConfig.APP_VERSION_CODE})",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(

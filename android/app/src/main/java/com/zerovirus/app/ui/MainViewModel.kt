@@ -265,7 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _updateState.value = UpdateUiState.UpdateAvailable(release)
                 } else {
                     _updateState.value = UpdateUiState.UpToDate(
-                        currentVersion = com.zerovirus.app.BuildConfig.VERSION_NAME,
+                        currentVersion = com.zerovirus.app.BuildConfig.APP_VERSION_NAME,
                         release = release
                     )
                 }

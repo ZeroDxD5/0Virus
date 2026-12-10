@@ -40,18 +40,21 @@ class AppUpdater(private val context: Context) {
             connectTimeout = 15_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "0Virus-Android-Updater")
-            if (BuildConfig.APP_UPDATE_TOKEN.isNotBlank()) {
-                setRequestProperty("Authorization", "Bearer ${BuildConfig.APP_UPDATE_TOKEN.trim()}")
+            setRequestProperty("User-Agent", "0Virus-Android-App")
+            val token = BuildConfig.APP_UPDATE_TOKEN.trim()
+            if (token.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $token")
             }
         }
 
         val responseBody = try {
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val stream = if (code == HttpURLConnection.HTTP_OK) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IllegalStateException("GitHub Releases respondió HTTP $code")
+            if (code != HttpURLConnection.HTTP_OK) {
+                val brief = extractBriefErrorMessage(text)
+                val suffix = if (brief.isNotBlank()) ": $brief" else ""
+                throw IllegalStateException("GitHub Releases respondió HTTP $code$suffix")
             }
             text
         } finally {
@@ -87,7 +90,7 @@ class AppUpdater(private val context: Context) {
         }
 
         val remoteClean = normalizeVersion(tagName)
-        val localClean = normalizeVersion(BuildConfig.VERSION_NAME)
+        val localClean = normalizeVersion(BuildConfig.APP_VERSION_NAME)
         val updateAvailable = isRemoteNewer(remoteClean, localClean)
 
         ReleaseInfo(
@@ -124,12 +127,13 @@ class AppUpdater(private val context: Context) {
                     connectTimeout = 20_000
                     readTimeout = 60_000
                     setRequestProperty("Accept", "application/octet-stream")
-                    setRequestProperty("User-Agent", "0Virus-Android-Updater")
+                    setRequestProperty("User-Agent", "0Virus-Android-App")
+                    val token = BuildConfig.APP_UPDATE_TOKEN.trim()
                     // Solo enviar token al host original de GitHub/API, nunca a S3 redirigido
-                    if (BuildConfig.APP_UPDATE_TOKEN.isNotBlank() &&
+                    if (token.isNotBlank() &&
                         currentUrl.host.contains("github.com", ignoreCase = true)
                     ) {
-                        setRequestProperty("Authorization", "Bearer ${BuildConfig.APP_UPDATE_TOKEN.trim()}")
+                        setRequestProperty("Authorization", "Bearer $token")
                     }
                 }
                 val code = conn.responseCode
@@ -142,8 +146,11 @@ class AppUpdater(private val context: Context) {
                     continue
                 }
                 if (code !in 200..299) {
+                    val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    val brief = extractBriefErrorMessage(errText)
+                    val suffix = if (brief.isNotBlank()) ": $brief" else ""
                     conn.disconnect()
-                    throw IllegalStateException("Error al descargar el APK (HTTP $code)")
+                    throw IllegalStateException("Error al descargar el APK (HTTP $code$suffix)")
                 }
                 activeConn = conn
                 break
@@ -200,6 +207,15 @@ class AppUpdater(private val context: Context) {
     }
 
     companion object {
+        fun extractBriefErrorMessage(rawBody: String): String {
+            if (rawBody.isBlank()) return ""
+            val jsonMessage = runCatching {
+                JSONObject(rawBody).optString("message", "").trim()
+            }.getOrNull()
+            val candidate = if (!jsonMessage.isNullOrBlank()) jsonMessage else rawBody.trim()
+            return candidate.replace('\n', ' ').take(160)
+        }
+
         fun normalizeVersion(version: String): String =
             version.trim().removePrefix("v").removePrefix("V").substringBefore('-')
 
