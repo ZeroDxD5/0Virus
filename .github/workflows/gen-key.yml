@@ -1,0 +1,17 @@
+name: Generate Keystore Base64
+on:
+  workflow_dispatch:
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - run: |
+          keytool -genkey -v -keystore miapp.keystore -alias miapp -keyalg RSA -keysize 2048 -validity 10000 -storepass miapp2026 -keypass miapp2026 -dname "CN=App,O=Dev,C=AR"
+          echo "=== COPIA DESDE ACA ==="
+          base64 -w 0 miapp.keystore
+          echo ""
+          echo "=== HASTA ACA ==="
