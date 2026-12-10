@@ -40,7 +40,7 @@ class AppUpdater(private val context: Context) {
             connectTimeout = 15_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "0Virus-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("User-Agent", "0Virus-Android-Updater")
             if (BuildConfig.APP_UPDATE_TOKEN.isNotBlank()) {
                 setRequestProperty("Authorization", "Bearer ${BuildConfig.APP_UPDATE_TOKEN.trim()}")
             }
@@ -124,7 +124,7 @@ class AppUpdater(private val context: Context) {
                     connectTimeout = 20_000
                     readTimeout = 60_000
                     setRequestProperty("Accept", "application/octet-stream")
-                    setRequestProperty("User-Agent", "0Virus-Android/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("User-Agent", "0Virus-Android-Updater")
                     // Solo enviar token al host original de GitHub/API, nunca a S3 redirigido
                     if (BuildConfig.APP_UPDATE_TOKEN.isNotBlank() &&
                         currentUrl.host.contains("github.com", ignoreCase = true)

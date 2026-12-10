@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import com.zerovirus.app.data.local.KnownThreatsRepository
+import com.zerovirus.app.domain.model.EngineVerdict
 import com.zerovirus.app.domain.model.FileScanResult
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.SecurityFinding
@@ -101,8 +102,9 @@ class FileApkScanner(private val context: Context) {
         }
 
         // 2. Verificar doble extensión o suplantación de tipo real vs extensión
-        checkExtensionDiscrepancy(lowerName, detectedFormat, findings)?.let { penalty ->
-            score += penalty
+        val extensionSpoofPenalty = checkExtensionDiscrepancy(lowerName, detectedFormat, findings)
+        if (extensionSpoofPenalty != null) {
+            score += extensionSpoofPenalty
         }
 
         // 3. Inspección streaming de ZIP/APK (sin descomprimir archivos pesados en RAM)
@@ -142,9 +144,12 @@ class FileApkScanner(private val context: Context) {
         var minSdk: Int? = null
         var targetSdk: Int? = null
         var certificateSha256: String? = null
+        var apkDebuggable = false
+        var apkManifestUnparsed = false
+        var hasDropperCombo = false
         val sensitiveMatches = mutableListOf<SensitivePermissionMatch>()
 
-        // 4. Si es APK, inspeccionar metadatos, firma y permisos mediante copia temporal por bloques (si entra en caché segura)
+        // 4. Si es APK, inspeccionar metadatos, firma y permisos mediante copia temporal por bloques
         if (isApk) {
             val apkDetails = inspectApkWithStreamingTempFile(uri, actualSize)
             if (apkDetails != null) {
@@ -154,7 +159,15 @@ class FileApkScanner(private val context: Context) {
                 minSdk = apkDetails.minSdk
                 targetSdk = apkDetails.targetSdk
                 certificateSha256 = apkDetails.certificateSha256
+                apkDebuggable = apkDetails.isDebuggable
                 sensitiveMatches.addAll(apkDetails.sensitivePermissions)
+
+                val permSet = apkDetails.sensitivePermissions.map { it.permission }.toSet()
+                val hasAcc = "android.permission.BIND_ACCESSIBILITY_SERVICE" in permSet
+                val hasOverlay = "android.permission.SYSTEM_ALERT_WINDOW" in permSet
+                val hasInstall = "android.permission.REQUEST_INSTALL_PACKAGES" in permSet
+                val hasSms = "android.permission.READ_SMS" in permSet || "android.permission.RECEIVE_SMS" in permSet
+                hasDropperCombo = hasAcc && (hasOverlay || hasInstall || hasSms)
 
                 val permissionScore = evaluateApkHeuristics(
                     apkDetails = apkDetails,
@@ -163,6 +176,7 @@ class FileApkScanner(private val context: Context) {
                 )
                 score += permissionScore
             } else {
+                apkManifestUnparsed = true
                 findings += SecurityFinding(
                     title = "APK analizado por hash y estructura ZIP",
                     detail = "El archivo es demasiado grande para copiarlo temporalmente al caché interno, pero su SHA-256 y estructura interna fueron verificados sin saturar la memoria.",
@@ -196,6 +210,23 @@ class FileApkScanner(private val context: Context) {
             )
         }
 
+        val engineVerdicts = buildFileEngineVerdicts(
+            actualSize = actualSize,
+            detectedFormat = detectedFormat,
+            isApk = isApk,
+            threatMatch = threatMatch?.familyName,
+            extensionSpoofed = extensionSpoofPenalty != null,
+            apkDebuggable = apkDebuggable,
+            apkManifestUnparsed = apkManifestUnparsed,
+            targetSdk = targetSdk,
+            certificateSha256 = certificateSha256,
+            sensitiveMatches = sensitiveMatches,
+            hasDropperCombo = hasDropperCombo,
+            dexCount = dexCount,
+            nativeArchs = nativeArchs.sorted(),
+            finalScore = finalScore
+        )
+
         val duration = System.currentTimeMillis() - startTime
 
         FileScanResult(
@@ -216,7 +247,277 @@ class FileApkScanner(private val context: Context) {
             riskScore = finalScore,
             riskLevel = riskLevel,
             findings = findings,
+            engineVerdicts = engineVerdicts,
             scanDurationMs = duration
+        )
+    }
+
+    private fun buildFileEngineVerdicts(
+        actualSize: Long,
+        detectedFormat: String,
+        isApk: Boolean,
+        threatMatch: String?,
+        extensionSpoofed: Boolean,
+        apkDebuggable: Boolean,
+        apkManifestUnparsed: Boolean,
+        targetSdk: Int?,
+        certificateSha256: String?,
+        sensitiveMatches: List<SensitivePermissionMatch>,
+        hasDropperCombo: Boolean,
+        dexCount: Int,
+        nativeArchs: List<String>,
+        finalScore: Int
+    ): List<EngineVerdict> {
+        val permSet = sensitiveMatches.map { it.permission }.toSet()
+        val hasAccessibility = "android.permission.BIND_ACCESSIBILITY_SERVICE" in permSet
+        val hasOverlay = "android.permission.SYSTEM_ALERT_WINDOW" in permSet
+        val hasInstallPackages = "android.permission.REQUEST_INSTALL_PACKAGES" in permSet
+        val smsCallPerms = sensitiveMatches.filter {
+            it.permission in setOf(
+                "android.permission.READ_SMS",
+                "android.permission.RECEIVE_SMS",
+                "android.permission.SEND_SMS",
+                "android.permission.READ_CALL_LOG",
+                "android.permission.PROCESS_OUTGOING_CALLS"
+            )
+        }
+        val privacyPerms = sensitiveMatches.filter {
+            it.permission in setOf(
+                "android.permission.ACCESS_BACKGROUND_LOCATION",
+                "android.permission.BIND_DEVICE_ADMIN",
+                "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.PACKAGE_USAGE_STATS"
+            )
+        }
+
+        val isRawBinary = !isApk && (detectedFormat.contains("ELF") || detectedFormat.contains("Windows PE"))
+        val legacySdk = isApk && targetSdk != null && targetSdk in 1..25
+        val manifestFlagged = apkDebuggable || legacySdk || apkManifestUnparsed
+        val dexAnomaly = isApk && (dexCount > 6 || (!apkManifestUnparsed && dexCount == 0))
+        val unsignedApk = isApk && !apkManifestUnparsed && certificateSha256.isNullOrBlank()
+        val isEmptyOrTruncated = actualSize <= 0L
+
+        val baseVerdicts = listOf(
+            EngineVerdict(
+                engineName = "Hash-LocalThreatDB",
+                category = "Base local de firmas SHA-256",
+                isDetected = threatMatch != null,
+                severity = if (threatMatch != null) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (threatMatch != null) "ThreatDB.SHA256.Match" else "Limpio",
+                detail = if (threatMatch != null) {
+                    "Coincidencia exacta de SHA-256 con la firma '$threatMatch'."
+                } else {
+                    "El hash SHA-256 no figura en la base local de amenazas."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Archive-PayloadInspector",
+                category = "Cabeceras mágicas y tipo de archivo",
+                isDetected = extensionSpoofed || isRawBinary,
+                severity = when {
+                    extensionSpoofed -> RiskLevel.PELIGROSO
+                    isRawBinary -> RiskLevel.PRECAUCION
+                    else -> RiskLevel.SEGURO
+                },
+                verdictLabel = when {
+                    extensionSpoofed -> "Spoof.Extension.Mismatch"
+                    isRawBinary -> "Binary.Executable.NativePayload"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    extensionSpoofed -> "Extensión falsa o doble extensión detectada frente a la cabecera real ($detectedFormat)."
+                    isRawBinary -> "Binario ejecutable compilado ($detectedFormat) fuera de un paquete Android."
+                    else -> "Cabecera coherente con el formato declarado ($detectedFormat)."
+                }
+            ),
+            EngineVerdict(
+                engineName = "APK-ManifestAudit",
+                category = "Configuración y targetSdk del APK",
+                isDetected = manifestFlagged,
+                severity = if (manifestFlagged) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = when {
+                    apkDebuggable -> "Android.Manifest.Debuggable"
+                    legacySdk -> "Android.Manifest.LegacyTargetSdk"
+                    apkManifestUnparsed -> "Android.Manifest.LargeApkPartial"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    apkDebuggable -> "El APK declara android:debuggable=true, impropio de una app de producción."
+                    legacySdk -> "Apunta a targetSdk $targetSdk (< Android 8) para eludir permisos en tiempo de ejecución."
+                    apkManifestUnparsed -> "Archivo demasiado grande para copia temporal; verificado por streaming ZIP/SHA-256."
+                    isApk -> "Manifiesto APK válido y parámetros de compilación normales."
+                    else -> "No aplica (el archivo no es un paquete APK)."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Permission-AccessibilityWatch",
+                category = "Control de Servicios de Accesibilidad",
+                isDetected = hasAccessibility,
+                severity = if (hasAccessibility) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasAccessibility) "Android.Riskware.Accessibility" else "Limpio",
+                detail = if (hasAccessibility) {
+                    "Declara BIND_ACCESSIBILITY_SERVICE: puede leer pantalla y simular toques."
+                } else {
+                    "No solicita privilegios de Accesibilidad."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Permission-OverlayShield",
+                category = "Superposición sobre otras apps",
+                isDetected = hasOverlay,
+                severity = if (hasOverlay) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasOverlay) "Android.Riskware.ScreenOverlay" else "Limpio",
+                detail = if (hasOverlay) {
+                    "Declara SYSTEM_ALERT_WINDOW: puede mostrar ventanas superpuestas sobre apps bancarias."
+                } else {
+                    "Sin permisos de superposición de pantalla."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Permission-InstallPackages",
+                category = "Instalación de paquetes externos",
+                isDetected = hasInstallPackages,
+                severity = if (hasInstallPackages) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasInstallPackages) "Trojan.Dropper.UnknownSources" else "Limpio",
+                detail = if (hasInstallPackages) {
+                    "Declara REQUEST_INSTALL_PACKAGES: puede descargar e instalar otros APKs."
+                } else {
+                    "No solicita permiso para instalar otros paquetes."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Permission-SmsCallGuard",
+                category = "Acceso a SMS y registro de llamadas",
+                isDetected = smsCallPerms.isNotEmpty(),
+                severity = if (smsCallPerms.any { it.severity == RiskLevel.PELIGROSO }) {
+                    RiskLevel.PELIGROSO
+                } else if (smsCallPerms.isNotEmpty()) {
+                    RiskLevel.PRECAUCION
+                } else {
+                    RiskLevel.SEGURO
+                },
+                verdictLabel = if (smsCallPerms.isNotEmpty()) "Android.Spyware.SmsCallAccess" else "Limpio",
+                detail = if (smsCallPerms.isNotEmpty()) {
+                    "Solicita acceso sensible: ${smsCallPerms.joinToString(", ") { it.label }}."
+                } else {
+                    "No solicita lectura ni envío de SMS o llamadas."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Permission-PrivacyLocation",
+                category = "Admin, notificaciones, micrófono y GPS",
+                isDetected = privacyPerms.isNotEmpty(),
+                severity = if (privacyPerms.any { it.severity == RiskLevel.PELIGROSO }) {
+                    RiskLevel.PELIGROSO
+                } else if (privacyPerms.isNotEmpty()) {
+                    RiskLevel.PRECAUCION
+                } else {
+                    RiskLevel.SEGURO
+                },
+                verdictLabel = if (privacyPerms.isNotEmpty()) "Android.Privacy.SensitiveAccess" else "Limpio",
+                detail = if (privacyPerms.isNotEmpty()) {
+                    "Permisos críticos adicionales: ${privacyPerms.joinToString(", ") { it.label }}."
+                } else {
+                    "Sin permisos de administrador, lector de notificaciones ni ubicación en segundo plano."
+                }
+            ),
+            EngineVerdict(
+                engineName = "DEX-SignatureHeuristics",
+                category = "Estructura de bytecode Dalvik/ART",
+                isDetected = dexAnomaly,
+                severity = if (dexAnomaly) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (dexAnomaly) {
+                    if (dexCount == 0) "Android.Dex.MissingCode" else "Android.Dex.MultiDexAnomaly"
+                } else {
+                    "Limpio"
+                },
+                detail = when {
+                    !isApk -> "No aplica (sin bloques DEX)."
+                    dexCount == 0 && !apkManifestUnparsed -> "El APK no expone classes.dex estándar."
+                    dexCount > 6 -> "Cantidad elevada de bloques DEX ($dexCount), posible empaquetado dinámico."
+                    else -> "Bloques DEX detectados: $dexCount (estructura estándar)."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Native-LibraryInspector",
+                category = "Librerías nativas (.so / ABI)",
+                isDetected = isRawBinary,
+                severity = if (isRawBinary) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (isRawBinary) "Binary.Native.StandaloneELF" else "Limpio",
+                detail = when {
+                    isRawBinary -> "Ejecutable nativo independiente fuera de contenedor APK."
+                    isApk && nativeArchs.isNotEmpty() -> "Librerías nativas verificadas para: ${nativeArchs.joinToString(", ")}."
+                    isApk -> "APK sin librerías nativas C/C++."
+                    else -> "Sin código nativo ELF."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Cert-SignerVerifier",
+                category = "Firma criptográfica del paquete",
+                isDetected = unsignedApk,
+                severity = if (unsignedApk) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (unsignedApk) "Android.Signer.MissingCert" else "Limpio",
+                detail = when {
+                    !isApk -> "No aplica (archivo no instalable como APK)."
+                    unsignedApk -> "No se pudo extraer certificado de firma del APK."
+                    certificateSha256 != null -> "Certificado presente (${certificateSha256.take(23)}...)."
+                    else -> "Verificación parcial por tamaño del paquete."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Dropper-ComboHeuristics",
+                category = "Patrones combinados de malware bancario",
+                isDetected = hasDropperCombo,
+                severity = if (hasDropperCombo) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasDropperCombo) "Trojan.Banker.ComboPattern" else "Limpio",
+                detail = if (hasDropperCombo) {
+                    "Combina Accesibilidad con superposición, instalación de APKs o acceso a SMS."
+                } else {
+                    "No presenta combinaciones típicas de troyano bancario ni dropper."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Stream-IntegrityCheck",
+                category = "Lectura SHA-256 por bloques (64 KB)",
+                isDetected = isEmptyOrTruncated,
+                severity = if (isEmptyOrTruncated) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (isEmptyOrTruncated) "Stream.File.EmptyOrTruncated" else "Limpio",
+                detail = if (isEmptyOrTruncated) {
+                    "El archivo tiene 0 bytes o está vacío."
+                } else {
+                    "Lectura streaming de $actualSize bytes completada sin errores de memoria."
+                }
+            )
+        )
+
+        val priorDetections = baseVerdicts.count { it.isDetected }
+        val behaviorHit = finalScore >= 45 || priorDetections >= 3
+        val behaviorVerdict = EngineVerdict(
+            engineName = "Behavior-RiskScorer",
+            category = "Puntuación compuesta del archivo",
+            isDetected = behaviorHit,
+            severity = when {
+                finalScore >= 45 -> RiskLevel.PELIGROSO
+                behaviorHit -> RiskLevel.PRECAUCION
+                else -> RiskLevel.SEGURO
+            },
+            verdictLabel = when {
+                finalScore >= 45 -> "Heuristic.File.HighRiskScore"
+                behaviorHit -> "Heuristic.File.MultiSignalAlert"
+                else -> "Limpio"
+            },
+            detail = if (behaviorHit) {
+                "Múltiples motores ($priorDetections) reportaron alertas (puntaje global $finalScore/100)."
+            } else {
+                "Evaluación global consistente sin amenazas críticas ($finalScore/100)."
+            }
+        )
+
+        return (baseVerdicts + behaviorVerdict).sortedWith(
+            compareByDescending<EngineVerdict> { it.isDetected }
+                .thenByDescending { it.severity.weight }
+                .thenBy { it.engineName }
         )
     }
 
@@ -335,7 +636,6 @@ class FileApkScanner(private val context: Context) {
             }
         }
 
-        // Combinación clásica de troyano bancario / dropper
         val hasAccessibility = "android.permission.BIND_ACCESSIBILITY_SERVICE" in permSet
         val hasOverlay = "android.permission.SYSTEM_ALERT_WINDOW" in permSet
         val hasInstall = "android.permission.REQUEST_INSTALL_PACKAGES" in permSet

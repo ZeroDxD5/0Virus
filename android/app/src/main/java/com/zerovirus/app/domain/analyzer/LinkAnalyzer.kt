@@ -1,5 +1,6 @@
 package com.zerovirus.app.domain.analyzer
 
+import com.zerovirus.app.domain.model.EngineVerdict
 import com.zerovirus.app.domain.model.LinkAnalysisResult
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.SecurityFinding
@@ -94,6 +95,7 @@ object LinkAnalyzer {
         var score = 0
 
         if (extracted.isBlank()) {
+            val emptyVerdicts = buildEmptyUrlVerdicts()
             return LinkAnalysisResult(
                 rawInput = rawInput,
                 normalizedUrl = "",
@@ -108,7 +110,8 @@ object LinkAnalyzer {
                         severity = RiskLevel.PRECAUCION,
                         recommendation = "Pegá un enlace completo (por ejemplo, https://ejemplo.com)."
                     )
-                )
+                ),
+                engineVerdicts = emptyVerdicts
             )
         }
 
@@ -132,9 +135,15 @@ object LinkAnalyzer {
         val path = (parsedUri?.rawPath ?: "").lowercase(Locale.ROOT)
         val query = (parsedUri?.rawQuery ?: "").lowercase(Locale.ROOT)
 
+        // Flags por motor independiente
+        var dangerousSchemeHit = false
+        var cleartextHttpHit = false
+        var missingOrOddSchemeHit = false
+
         // 1. Esquema de transporte
         when (scheme) {
             "javascript", "data", "file", "intent" -> {
+                dangerousSchemeHit = true
                 score += 70
                 findings += SecurityFinding(
                     title = "Esquema peligroso ($scheme:)",
@@ -145,6 +154,7 @@ object LinkAnalyzer {
             }
             "http" -> {
                 if (missingScheme) {
+                    missingOrOddSchemeHit = true
                     score += 10
                     findings += SecurityFinding(
                         title = "Esquema omitido",
@@ -153,6 +163,7 @@ object LinkAnalyzer {
                         recommendation = "Verificá que el sitio oficial utilice HTTPS."
                     )
                 } else {
+                    cleartextHttpHit = true
                     score += 20
                     findings += SecurityFinding(
                         title = "Conexión sin cifrado (HTTP)",
@@ -170,6 +181,7 @@ object LinkAnalyzer {
                 )
             }
             else -> {
+                missingOrOddSchemeHit = true
                 score += 25
                 findings += SecurityFinding(
                     title = "Esquema inusual ($scheme)",
@@ -179,8 +191,9 @@ object LinkAnalyzer {
             }
         }
 
-        // 2. Truco de credenciales / @ en autoridad (https://banco.com@malicioso.xyz)
-        if (rawAuthority.contains("@") || parsedUri?.rawUserInfo != null) {
+        // 2. Truco de credenciales / @ en autoridad
+        val hasCredentialUserinfo = rawAuthority.contains("@") || parsedUri?.rawUserInfo != null
+        if (hasCredentialUserinfo) {
             score += 45
             findings += SecurityFinding(
                 title = "Ofuscación de dominio con '@'",
@@ -191,7 +204,8 @@ object LinkAnalyzer {
         }
 
         // 3. IP directa u ofuscada en lugar de dominio
-        if (host.isNotBlank() && isIpAddressOrObfuscatedIp(host)) {
+        val hasDirectIp = host.isNotBlank() && isIpAddressOrObfuscatedIp(host)
+        if (hasDirectIp) {
             score += 45
             findings += SecurityFinding(
                 title = "Dirección IP directa en lugar de dominio",
@@ -203,7 +217,8 @@ object LinkAnalyzer {
 
         // 4. Acortadores de enlaces
         val baseHost = host.removePrefix("www.")
-        if (urlShorteners.any { baseHost == it || baseHost.endsWith(".$it") }) {
+        val isShortener = urlShorteners.any { baseHost == it || baseHost.endsWith(".$it") }
+        if (isShortener) {
             score += 25
             findings += SecurityFinding(
                 title = "Enlace acortado ($baseHost)",
@@ -214,7 +229,8 @@ object LinkAnalyzer {
         }
 
         // 5. Punycode (xn--) y homóglifos Unicode
-        if (host.contains("xn--") || extracted.lowercase(Locale.ROOT).contains("xn--")) {
+        val hasPunycode = host.contains("xn--") || extracted.lowercase(Locale.ROOT).contains("xn--")
+        if (hasPunycode) {
             score += 40
             findings += SecurityFinding(
                 title = "Dominio Punycode detectado (xn--)",
@@ -225,12 +241,14 @@ object LinkAnalyzer {
         }
 
         val nonAsciiInHost = host.any { it.code > 127 }
+        var hasHomoglyph = false
         if (nonAsciiInHost) {
             val hasLatin = host.any { it in 'a'..'z' }
             val hasCyrillicOrGreek = host.any {
                 it.code in 0x0400..0x04FF || it.code in 0x0370..0x03FF
             }
             if (hasCyrillicOrGreek || hasLatin) {
+                hasHomoglyph = true
                 score += 45
                 findings += SecurityFinding(
                     title = "Caracteres sospechosos / Homóglifos en el dominio",
@@ -242,6 +260,12 @@ object LinkAnalyzer {
         }
 
         // 6. Subdominios engañosos / Suplantación de marca
+        var matchedBrandName: String? = null
+        var extraSubdomainCount = 0
+        var hyphenCount = 0
+        var detectedRiskyTld: String? = null
+        var missingHostHit = false
+
         if (host.isNotBlank()) {
             val matchedBrand = protectedBrands.firstOrNull { rule ->
                 val containsKeyword = if (rule.keyword.length <= 5) {
@@ -255,6 +279,7 @@ object LinkAnalyzer {
                 containsKeyword && !isOfficial
             }
             if (matchedBrand != null) {
+                matchedBrandName = matchedBrand.keyword
                 score += 48
                 findings += SecurityFinding(
                     title = "Posible suplantación de marca (${matchedBrand.keyword})",
@@ -269,7 +294,7 @@ object LinkAnalyzer {
             val hasTwoPartSuffix = labels.size >= 3 &&
                 "${labels[labels.size - 2]}.${labels.last()}" in twoPartPublicSuffixes
             val registrableLabelCount = if (hasTwoPartSuffix) 3 else 2
-            val extraSubdomainCount = (labels.size - registrableLabelCount).coerceAtLeast(0)
+            extraSubdomainCount = (labels.size - registrableLabelCount).coerceAtLeast(0)
             if (extraSubdomainCount >= 2) {
                 score += 18
                 findings += SecurityFinding(
@@ -278,7 +303,8 @@ object LinkAnalyzer {
                     severity = RiskLevel.PRECAUCION
                 )
             }
-            val hyphenCount = host.count { it == '-' }
+
+            hyphenCount = host.count { it == '-' }
             if (hyphenCount >= 3) {
                 score += 15
                 findings += SecurityFinding(
@@ -291,6 +317,7 @@ object LinkAnalyzer {
             // TLD de alto riesgo
             val tld = labels.lastOrNull().orEmpty()
             if (tld in riskyTlds) {
+                detectedRiskyTld = tld
                 score += 22
                 findings += SecurityFinding(
                     title = "Extensión de dominio de alto abuso (.$tld)",
@@ -299,6 +326,7 @@ object LinkAnalyzer {
                 )
             }
         } else if (scheme == "http" || scheme == "https") {
+            missingHostHit = true
             score += 35
             findings += SecurityFinding(
                 title = "No se pudo identificar el dominio",
@@ -308,7 +336,8 @@ object LinkAnalyzer {
         }
 
         // 7. Puerto no estándar
-        if (port != -1 && port != 80 && port != 443) {
+        val hasNonStandardPort = port != -1 && port != 80 && port != 443
+        if (hasNonStandardPort) {
             score += 20
             findings += SecurityFinding(
                 title = "Puerto de red no estándar (:$port)",
@@ -357,8 +386,9 @@ object LinkAnalyzer {
             )
         }
 
-        // Control de espacio o caracteres de control
-        if (extracted.any { it.isWhitespace() || it.code < 32 }) {
+        // 10. Control de espacio o caracteres de control
+        val hasControlOrSpace = extracted.any { it.isWhitespace() || it.code < 32 }
+        if (hasControlOrSpace) {
             score += 20
             findings += SecurityFinding(
                 title = "Caracteres ocultos o espacios en la URL",
@@ -383,6 +413,231 @@ object LinkAnalyzer {
             )
         }
 
+        // Construir los 14 motores especializados independientes ordenados (detectados primero)
+        val baseVerdicts = listOf(
+            EngineVerdict(
+                engineName = "URL-PhishingGuard",
+                category = "Tokens y señuelos de phishing",
+                isDetected = foundTokens.isNotEmpty(),
+                severity = when {
+                    foundTokens.size >= 2 -> RiskLevel.PELIGROSO
+                    foundTokens.isNotEmpty() -> RiskLevel.PRECAUCION
+                    else -> RiskLevel.SEGURO
+                },
+                verdictLabel = if (foundTokens.isNotEmpty()) {
+                    if (foundTokens.size >= 2) "Phishing.Heur.MultiToken" else "Phishing.Heur.SuspiciousTokens"
+                } else {
+                    "Limpio"
+                },
+                detail = if (foundTokens.isNotEmpty()) {
+                    "Detectó palabras típicas de captura de credenciales o urgencia: ${foundTokens.take(5).joinToString(", ")}."
+                } else {
+                    "No se detectaron palabras de ingeniería social en ruta ni parámetros."
+                }
+            ),
+            EngineVerdict(
+                engineName = "SSL-TransportCheck",
+                category = "Seguridad del protocolo de transporte",
+                isDetected = dangerousSchemeHit || cleartextHttpHit,
+                severity = when {
+                    dangerousSchemeHit -> RiskLevel.PELIGROSO
+                    cleartextHttpHit -> RiskLevel.PRECAUCION
+                    else -> RiskLevel.SEGURO
+                },
+                verdictLabel = when {
+                    dangerousSchemeHit -> "Exploit.Scheme.DangerousUri"
+                    cleartextHttpHit -> "Protocol.Insecure.CleartextHTTP"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    dangerousSchemeHit -> "Esquema riesgoso '$scheme:' capaz de invocar código local o intents."
+                    cleartextHttpHit -> "Tráfico HTTP sin cifrado TLS; vulnerable a intercepción."
+                    else -> "Transporte cifrado mediante HTTPS verificado en la URL."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Punycode-Homograph",
+                category = "Codificación IDN y homóglifos",
+                isDetected = hasPunycode || hasHomoglyph,
+                severity = if (hasPunycode || hasHomoglyph) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = when {
+                    hasPunycode -> "Heuristic.Punycode.Spoof"
+                    hasHomoglyph -> "Heuristic.Unicode.Homoglyph"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    hasPunycode -> "El dominio usa prefijo internacional 'xn--' frecuente en suplantaciones visuales."
+                    hasHomoglyph -> "Mezcla caracteres no ASCII o alfabetos distintos en el nombre de host."
+                    else -> "Nombre de dominio ASCII estándar sin homóglifos detectados."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Redirect-ShortenerScan",
+                category = "Acortadores y redirecciones abiertas",
+                isDetected = isShortener || foundRedirect != null,
+                severity = if (isShortener || foundRedirect != null) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = when {
+                    isShortener -> "Redirect.Shortener.Obfuscated"
+                    foundRedirect != null -> "Redirect.Param.OpenRedirect"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    isShortener -> "Dominio acortador ($baseHost) que oculta la URL final de destino."
+                    foundRedirect != null -> "Incluye parámetro de salto externo '$foundRedirect'."
+                    else -> "Sin acortadores ni parámetros de redirección abiertos."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Domain-EntropyCheck",
+                category = "Estructura de subdominios y guiones",
+                isDetected = extraSubdomainCount >= 2 || hyphenCount >= 3,
+                severity = if (extraSubdomainCount >= 2 || hyphenCount >= 3) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = when {
+                    extraSubdomainCount >= 2 -> "Domain.Heur.ChainedSubdomains"
+                    hyphenCount >= 3 -> "Domain.Heur.ExcessiveHyphens"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    extraSubdomainCount >= 2 -> "Presenta $extraSubdomainCount subdominios adicionales sobre el dominio base."
+                    hyphenCount >= 3 -> "El dominio contiene $hyphenCount guiones, habitual en infraestructura descartable."
+                    else -> "Profundidad de dominio y formato de etiquetas normales."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Brand-ImpersonationGuard",
+                category = "Protección de marcas y banca",
+                isDetected = matchedBrandName != null,
+                severity = if (matchedBrandName != null) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (matchedBrandName != null) "Phishing.Brand.Impersonation" else "Limpio",
+                detail = if (matchedBrandName != null) {
+                    "El host invoca '$matchedBrandName' fuera de sus dominios oficiales registrados."
+                } else {
+                    "No se detectó suplantación de bancos, billeteras ni servicios protegidos."
+                }
+            ),
+            EngineVerdict(
+                engineName = "IP-DirectHostDetector",
+                category = "Detección de hosts por IP directa",
+                isDetected = hasDirectIp,
+                severity = if (hasDirectIp) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasDirectIp) "Network.Host.DirectIPAddress" else "Limpio",
+                detail = if (hasDirectIp) {
+                    "Apunta a la dirección IP directa '$host' en vez de un dominio legible."
+                } else {
+                    "El destino utiliza un nombre de dominio estándar."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Credential-UrlUserinfo",
+                category = "Ofuscación mediante '@'",
+                isDetected = hasCredentialUserinfo,
+                severity = if (hasCredentialUserinfo) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (hasCredentialUserinfo) "Phishing.Heur.CredentialUrl" else "Limpio",
+                detail = if (hasCredentialUserinfo) {
+                    "Contiene '@' en la autoridad de la URL para disimular el host real ($host)."
+                } else {
+                    "Sin segmento userinfo ni trucos de '@' en la autoridad."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Port-AnomalyScanner",
+                category = "Puertos TCP no estándar",
+                isDetected = hasNonStandardPort,
+                severity = if (hasNonStandardPort) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (hasNonStandardPort) "Network.Port.NonStandard" else "Limpio",
+                detail = if (hasNonStandardPort) {
+                    "Usa el puerto :$port en lugar de los puertos web estándar 80/443."
+                } else {
+                    "Puerto de conexión estándar."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Payload-ExtensionWatch",
+                category = "Descarga directa de ejecutables",
+                isDetected = execExt != null,
+                severity = if (execExt != null) RiskLevel.PELIGROSO else RiskLevel.SEGURO,
+                verdictLabel = if (execExt != null) "Dropper.URL.ExecutableDownload" else "Limpio",
+                detail = if (execExt != null) {
+                    "Apunta directamente a un archivo descargable de tipo '$execExt'."
+                } else {
+                    "No solicita descarga directa de binarios ni instaladores APK/EXE."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Syntax-ControlCharScan",
+                category = "Integridad sintáctica de la URL",
+                isDetected = hasControlOrSpace || missingHostHit,
+                severity = when {
+                    missingHostHit -> RiskLevel.PELIGROSO
+                    hasControlOrSpace -> RiskLevel.PRECAUCION
+                    else -> RiskLevel.SEGURO
+                },
+                verdictLabel = when {
+                    missingHostHit -> "Syntax.Url.UnresolvedHost"
+                    hasControlOrSpace -> "Syntax.Heur.ControlChars"
+                    else -> "Limpio"
+                },
+                detail = when {
+                    missingHostHit -> "No se pudo extraer un host válido de la estructura ingresada."
+                    hasControlOrSpace -> "Contiene espacios o caracteres de control invisibles."
+                    else -> "Sintaxis y autoridad de URL bien formadas."
+                }
+            ),
+            EngineVerdict(
+                engineName = "TLD-AbuseReputation",
+                category = "Reputación local de extensiones TLD",
+                isDetected = detectedRiskyTld != null,
+                severity = if (detectedRiskyTld != null) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (detectedRiskyTld != null) "Reputation.TLD.HighAbuse" else "Limpio",
+                detail = if (detectedRiskyTld != null) {
+                    "La extensión '.$detectedRiskyTld' registra alta frecuencia de dominios descartables de phishing."
+                } else {
+                    "Extensión TLD convencional sin alertas de abuso."
+                }
+            ),
+            EngineVerdict(
+                engineName = "Link-SchemeIntegrity",
+                category = "Validación explícita de esquema",
+                isDetected = missingOrOddSchemeHit,
+                severity = if (missingOrOddSchemeHit) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (missingOrOddSchemeHit) "Protocol.Scheme.Unverified" else "Limpio",
+                detail = if (missingOrOddSchemeHit) {
+                    "El enlace omitió el protocolo o utiliza un esquema inusual ($scheme)."
+                } else {
+                    "Esquema explícito y reconocido ($scheme://)."
+                }
+            )
+        )
+
+        val priorDetections = baseVerdicts.count { it.isDetected }
+        val behaviorHit = clampedScore >= 45 || priorDetections >= 2
+        val behaviorVerdict = EngineVerdict(
+            engineName = "Behavior-RiskScorer",
+            category = "Correlación heurística compuesta",
+            isDetected = behaviorHit,
+            severity = when {
+                clampedScore >= 45 -> RiskLevel.PELIGROSO
+                behaviorHit -> RiskLevel.PRECAUCION
+                else -> RiskLevel.SEGURO
+            },
+            verdictLabel = when {
+                clampedScore >= 45 -> "Heuristic.URL.CorrelatedPhishing"
+                behaviorHit -> "Heuristic.URL.MultiSignalAlert"
+                else -> "Limpio"
+            },
+            detail = if (behaviorHit) {
+                "Correlación positiva de $priorDetections señales independientes (puntaje acumulado $clampedScore/100)."
+            } else {
+                "Sin correlación de amenazas múltiples (puntaje $clampedScore/100)."
+            }
+        )
+
+        val sortedVerdicts = (baseVerdicts + behaviorVerdict).sortedWith(
+            compareByDescending<EngineVerdict> { it.isDetected }
+                .thenByDescending { it.severity.weight }
+                .thenBy { it.engineName }
+        )
+
         return LinkAnalysisResult(
             rawInput = rawInput,
             normalizedUrl = normalizedForUri,
@@ -390,8 +645,39 @@ object LinkAnalyzer {
             host = host.ifBlank { "(sin host)" },
             riskScore = clampedScore,
             riskLevel = riskLevel,
-            findings = findings
+            findings = findings,
+            engineVerdicts = sortedVerdicts
         )
+    }
+
+    private fun buildEmptyUrlVerdicts(): List<EngineVerdict> {
+        val engineNames = listOf(
+            "URL-PhishingGuard" to "Tokens y señuelos de phishing",
+            "SSL-TransportCheck" to "Seguridad del protocolo de transporte",
+            "Punycode-Homograph" to "Codificación IDN y homóglifos",
+            "Redirect-ShortenerScan" to "Acortadores y redirecciones abiertas",
+            "Domain-EntropyCheck" to "Estructura de subdominios y guiones",
+            "Brand-ImpersonationGuard" to "Protección de marcas y banca",
+            "IP-DirectHostDetector" to "Detección de hosts por IP directa",
+            "Credential-UrlUserinfo" to "Ofuscación mediante '@'",
+            "Port-AnomalyScanner" to "Puertos TCP no estándar",
+            "Payload-ExtensionWatch" to "Descarga directa de ejecutables",
+            "Syntax-ControlCharScan" to "Integridad sintáctica de la URL",
+            "TLD-AbuseReputation" to "Reputación local de extensiones TLD",
+            "Link-SchemeIntegrity" to "Validación explícita de esquema",
+            "Behavior-RiskScorer" to "Correlación heurística compuesta"
+        )
+        return engineNames.map { (name, category) ->
+            val isSyntax = name == "Syntax-ControlCharScan"
+            EngineVerdict(
+                engineName = name,
+                category = category,
+                isDetected = isSyntax,
+                severity = if (isSyntax) RiskLevel.PRECAUCION else RiskLevel.SEGURO,
+                verdictLabel = if (isSyntax) "Syntax.Url.EmptyInput" else "Limpio",
+                detail = if (isSyntax) "No se ingresó una URL válida." else "Sin datos evaluables."
+            )
+        }
     }
 
     private fun extractHost(uri: URI?, fallbackUrl: String): String {
@@ -415,11 +701,9 @@ object LinkAnalyzer {
             val octets = host.split('.').mapNotNull { it.toIntOrNull() }
             if (octets.size == 4 && octets.all { it in 0..255 }) return true
         }
-        // IPv6 literal
         if (host.contains(':') && host.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }) {
             return true
         }
-        // Hex/octal/integer obfuscated IP (ej. 0x7f000001 o 2130706433)
         if (host.startsWith("0x") || host.all { it.isDigit() }) {
             return true
         }

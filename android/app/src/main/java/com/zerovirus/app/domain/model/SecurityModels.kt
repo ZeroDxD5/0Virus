@@ -12,6 +12,21 @@ enum class ScanCategory(val label: String) {
     DEVICE_AUDIT("Diagnóstico")
 }
 
+enum class EngineFilter(val label: String) {
+    ALL("Todos"),
+    DETECTED("Detectados"),
+    CLEAN("Limpios")
+}
+
+data class EngineVerdict(
+    val engineName: String,
+    val category: String,
+    val isDetected: Boolean,
+    val severity: RiskLevel,
+    val verdictLabel: String,
+    val detail: String
+)
+
 data class SecurityFinding(
     val title: String,
     val detail: String,
@@ -34,8 +49,12 @@ data class LinkAnalysisResult(
     val riskScore: Int,
     val riskLevel: RiskLevel,
     val findings: List<SecurityFinding>,
+    val engineVerdicts: List<EngineVerdict> = emptyList(),
     val analyzedAtMillis: Long = System.currentTimeMillis()
-)
+) {
+    val detectedEnginesCount: Int get() = engineVerdicts.count { it.isDetected }
+    val totalEnginesCount: Int get() = engineVerdicts.size
+}
 
 data class FileScanResult(
     val fileName: String,
@@ -55,9 +74,13 @@ data class FileScanResult(
     val riskScore: Int,
     val riskLevel: RiskLevel,
     val findings: List<SecurityFinding>,
+    val engineVerdicts: List<EngineVerdict> = emptyList(),
     val scanDurationMs: Long,
     val scannedAtMillis: Long = System.currentTimeMillis()
-)
+) {
+    val detectedEnginesCount: Int get() = engineVerdicts.count { it.isDetected }
+    val totalEnginesCount: Int get() = engineVerdicts.size
+}
 
 data class InstalledAppAudit(
     val appName: String,

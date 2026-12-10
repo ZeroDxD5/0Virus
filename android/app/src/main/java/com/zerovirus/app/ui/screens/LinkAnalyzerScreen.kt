@@ -28,15 +28,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.domain.model.EngineFilter
 import com.zerovirus.app.domain.model.LinkAnalysisResult
+import com.zerovirus.app.ui.components.EngineFilterBar
+import com.zerovirus.app.ui.components.EngineVerdictCard
 import com.zerovirus.app.ui.components.FindingItemCard
-import com.zerovirus.app.ui.components.RiskStatusBanner
+import com.zerovirus.app.ui.components.VirusTotalSummaryHeader
 
 @Composable
 fun LinkAnalyzerScreen(
@@ -49,6 +56,16 @@ fun LinkAnalyzerScreen(
     onExportRecord: (ScanHistoryEntity) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
+    var selectedFilter by remember(result?.analyzedAtMillis) { mutableStateOf(EngineFilter.ALL) }
+
+    val filteredEngines = remember(result, selectedFilter) {
+        val list = result?.engineVerdicts.orEmpty()
+        when (selectedFilter) {
+            EngineFilter.ALL -> list
+            EngineFilter.DETECTED -> list.filter { it.isDetected }
+            EngineFilter.CLEAN -> list.filter { !it.isDetected }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -61,7 +78,7 @@ fun LinkAnalyzerScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Pegá un enlace o compartilo directamente desde WhatsApp o el navegador hacia 0Virus para inspeccionarlo sin abrirlo.",
+                text = "Pegá un enlace o compartilo directamente desde WhatsApp o el navegador hacia 0Virus para inspeccionarlo con 14 motores locales.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -119,11 +136,13 @@ fun LinkAnalyzerScreen(
 
         if (result != null) {
             item {
-                RiskStatusBanner(
+                VirusTotalSummaryHeader(
                     riskLevel = result.riskLevel,
-                    title = "Evaluación: ${result.riskLevel.label}",
-                    subtitle = "Host: ${result.host} · Esquema: ${result.scheme.ifBlank { "sin definir" }}",
-                    scoreText = "Riesgo ${result.riskScore}/100",
+                    riskScore = result.riskScore,
+                    detectedCount = result.detectedEnginesCount,
+                    totalCount = result.totalEnginesCount,
+                    targetTitle = result.host,
+                    subtitle = "Esquema: ${result.scheme.ifBlank { "sin definir" }} · Análisis 100% offline",
                     themeMode = themeMode
                 )
             }
@@ -151,6 +170,50 @@ fun LinkAnalyzerScreen(
                         )
                     }
                 }
+            }
+
+            item {
+                Text(
+                    text = "Motores de análisis (${result.totalEnginesCount})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            item {
+                EngineFilterBar(
+                    verdicts = result.engineVerdicts,
+                    selectedFilter = selectedFilter,
+                    onSelectFilter = { selectedFilter = it }
+                )
+            }
+
+            if (filteredEngines.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "Ningún motor coincide con el filtro seleccionado.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(filteredEngines, key = { it.engineName }) { verdict ->
+                    EngineVerdictCard(verdict = verdict, themeMode = themeMode)
+                }
+            }
+
+            item {
+                Text(
+                    text = "Resumen de hallazgos",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             items(result.findings) { finding ->

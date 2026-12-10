@@ -100,7 +100,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val details = buildString {
             appendLine("URL normalizada: ${result.normalizedUrl}")
             appendLine("Esquema: ${result.scheme} | Host: ${result.host}")
+            appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
             appendLine()
+            appendLine("Desglose de motores locales:")
+            result.engineVerdicts.forEach { verdict ->
+                val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
+                appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
+            }
+            appendLine()
+            appendLine("Resumen de hallazgos:")
             result.findings.forEach { finding ->
                 appendLine("• [${finding.severity.label}] ${finding.title}")
                 appendLine("  ${finding.detail}")
@@ -116,7 +124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             target = result.normalizedUrl.ifBlank { result.rawInput },
             riskLevel = result.riskLevel.name,
             riskScore = result.riskScore,
-            summary = result.findings.firstOrNull()?.title ?: result.riskLevel.label,
+            summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${result.findings.firstOrNull()?.title ?: result.riskLevel.label}",
             detailsText = details.trim(),
             timestampMillis = result.analyzedAtMillis
         )
@@ -148,6 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     appendLine("Tamaño: ${formatBytes(result.fileSizeBytes)} | Duración: ${result.scanDurationMs} ms")
                     appendLine("Formato detectado: ${result.detectedFormat}")
                     appendLine("SHA-256: ${result.sha256}")
+                    appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
                     if (result.isApk) {
                         appendLine("Paquete: ${result.packageName ?: "No legible"}")
                         appendLine("Versión: ${result.versionName ?: "-"} (${result.versionCode ?: 0})")
@@ -159,6 +168,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 appendLine("  - ${perm.label} (${perm.permission})")
                             }
                         }
+                    }
+                    appendLine()
+                    appendLine("Desglose de motores locales:")
+                    result.engineVerdicts.forEach { verdict ->
+                        val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
+                        appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
                     }
                     appendLine()
                     appendLine("Hallazgos:")
@@ -174,7 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     target = "SHA-256: ${result.sha256}",
                     riskLevel = result.riskLevel.name,
                     riskScore = result.riskScore,
-                    summary = "${formatBytes(result.fileSizeBytes)} · ${result.findings.firstOrNull()?.title ?: result.riskLevel.label}",
+                    summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${formatBytes(result.fileSizeBytes)}",
                     detailsText = details.trim(),
                     timestampMillis = result.scannedAtMillis
                 )

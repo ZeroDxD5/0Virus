@@ -28,7 +28,7 @@ val appVersionName = readConfigValue("APP_VERSION_NAME", "1.0.0")
 val appVersionCode = readConfigValue("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
 val appReleaseUrl = readConfigValue(
     "APP_RELEASE_URL",
-    "https://api.github.com/repos/zerovirus-app/0virus-android/releases/latest"
+    "https://api.github.com/repos/ZeroDxD5/0Virus/releases/latest"
 )
 val appUpdateToken = readConfigValue("APP_UPDATE_TOKEN", "")
 

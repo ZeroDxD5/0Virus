@@ -30,6 +30,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -38,11 +42,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.domain.model.EngineFilter
 import com.zerovirus.app.domain.model.FileScanResult
 import com.zerovirus.app.ui.FileScanProgress
 import com.zerovirus.app.ui.MainViewModel
+import com.zerovirus.app.ui.components.EngineFilterBar
+import com.zerovirus.app.ui.components.EngineVerdictCard
 import com.zerovirus.app.ui.components.FindingItemCard
-import com.zerovirus.app.ui.components.RiskStatusBanner
+import com.zerovirus.app.ui.components.VirusTotalSummaryHeader
 import com.zerovirus.app.ui.components.riskColors
 
 @Composable
@@ -64,6 +71,16 @@ fun FileScannerScreen(
         }
     }
 
+    var selectedFilter by remember(result?.scannedAtMillis) { mutableStateOf(EngineFilter.ALL) }
+    val filteredEngines = remember(result, selectedFilter) {
+        val list = result?.engineVerdicts.orEmpty()
+        when (selectedFilter) {
+            EngineFilter.ALL -> list
+            EngineFilter.DETECTED -> list.filter { it.isDetected }
+            EngineFilter.CLEAN -> list.filter { !it.isDetected }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -75,7 +92,7 @@ fun FileScannerScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Calcula el hash SHA-256 por bloques de 64 KB sin cargar archivos completos en memoria RAM. Soporta archivos pesados y analiza permisos/certificados de APKs.",
+                text = "Calcula el hash SHA-256 por bloques de 64 KB sin cargar archivos completos en RAM y evalúa con 14 motores locales.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -146,11 +163,13 @@ fun FileScannerScreen(
 
         if (result != null) {
             item {
-                RiskStatusBanner(
+                VirusTotalSummaryHeader(
                     riskLevel = result.riskLevel,
-                    title = "${result.fileName} (${result.riskLevel.label})",
+                    riskScore = result.riskScore,
+                    detectedCount = result.detectedEnginesCount,
+                    totalCount = result.totalEnginesCount,
+                    targetTitle = result.fileName,
                     subtitle = "${MainViewModel.formatBytes(result.fileSizeBytes)} · ${result.detectedFormat} · ${result.scanDurationMs} ms",
-                    scoreText = "Riesgo ${result.riskScore}/100",
                     themeMode = themeMode
                 )
             }
@@ -217,6 +236,42 @@ fun FileScannerScreen(
                             }
                         }
                     }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Motores de análisis (${result.totalEnginesCount})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            item {
+                EngineFilterBar(
+                    verdicts = result.engineVerdicts,
+                    selectedFilter = selectedFilter,
+                    onSelectFilter = { selectedFilter = it }
+                )
+            }
+
+            if (filteredEngines.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "Ningún motor coincide con el filtro seleccionado.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(filteredEngines, key = { it.engineName }) { verdict ->
+                    EngineVerdictCard(verdict = verdict, themeMode = themeMode)
                 }
             }
 

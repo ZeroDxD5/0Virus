@@ -44,6 +44,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.saveable.rememberSaveable
+
 @Composable
 fun HistoryScreen(
     history: List<ScanHistoryEntity>,
@@ -150,8 +157,13 @@ fun HistoryScreen(
                 val (accent, _) = riskColors(item.riskLevelEnum(), themeMode)
                 val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
                     .format(Date(item.timestampMillis))
+                var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
 
                 Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize()
+                        .clickable { expanded = !expanded },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(14.dp)
                 ) {
@@ -193,10 +205,27 @@ fun HistoryScreen(
                             text = item.summary,
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        if (expanded) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = item.detailsText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(onClick = { expanded = !expanded }) {
+                                Icon(
+                                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expanded) "Ocultar detalle" else "Ver desglose"
+                                )
+                            }
                             IconButton(onClick = { onExportRecord(item) }) {
                                 Icon(Icons.Rounded.Share, contentDescription = "Exportar PDF o compartir")
                             }
