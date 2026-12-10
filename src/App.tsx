@@ -8,7 +8,13 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import debugKeystoreUrl from '../android/app/debug.keystore?url';
+
+const optionalKeystoreUrls = import.meta.glob<string>('/android/app/debug.keystore', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+});
+const debugKeystoreUrl: string | undefined = Object.values(optionalKeystoreUrls)[0];
 
 const rawModules = import.meta.glob<string>(
   '/android/**/*.{kt,kts,xml,toml,properties,pro,md,example}',
@@ -156,13 +162,15 @@ export default function App() {
         data: encoder.encode(f.content),
       }));
 
-      const keystoreRes = await fetch(debugKeystoreUrl);
-      if (keystoreRes.ok) {
-        const buf = await keystoreRes.arrayBuffer();
-        entries.push({
-          path: '0Virus-Android/app/debug.keystore',
-          data: new Uint8Array(buf),
-        });
+      if (debugKeystoreUrl) {
+        const keystoreRes = await fetch(debugKeystoreUrl);
+        if (keystoreRes.ok) {
+          const buf = await keystoreRes.arrayBuffer();
+          entries.push({
+            path: '0Virus-Android/app/debug.keystore',
+            data: new Uint8Array(buf),
+          });
+        }
       }
 
       const blob = buildZipBlob(entries);
@@ -206,7 +214,7 @@ export default function App() {
           <Download className="h-4 w-4" />
           {downloading
             ? 'Empaquetando...'
-            : `Descargar proyecto Android (.zip) · ${files.length + 1} archivos`}
+            : `Descargar proyecto Android (.zip) · ${files.length + (debugKeystoreUrl ? 1 : 0)} archivos`}
         </button>
       </header>
 
@@ -215,7 +223,7 @@ export default function App() {
           <div className="p-3 border-b border-slate-800 space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
               <FolderTree className="h-4 w-4 text-emerald-400" />
-              Estructura Android ({files.length} archivos + debug.keystore)
+              Estructura Android ({files.length} archivos{debugKeystoreUrl ? ' + debug.keystore' : ''})
             </div>
             <input
               type="text"
@@ -245,9 +253,11 @@ export default function App() {
                 </button>
               );
             })}
-            <div className="px-2.5 py-2 rounded-lg text-xs font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/20 mt-2">
-              app/debug.keystore (PKCS12 binario incluido en ZIP)
-            </div>
+            {debugKeystoreUrl ? (
+              <div className="px-2.5 py-2 rounded-lg text-xs font-mono text-amber-300/90 bg-amber-500/10 border border-amber-500/20 mt-2">
+                app/debug.keystore (PKCS12 binario incluido en ZIP)
+              </div>
+            ) : null}
           </div>
         </aside>
 

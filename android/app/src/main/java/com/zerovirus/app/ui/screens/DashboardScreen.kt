@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -58,6 +59,7 @@ fun DashboardScreen(
     onNavigateLinks: () -> Unit,
     onNavigateFiles: () -> Unit,
     onNavigateDeviceAudit: () -> Unit,
+    onNavigateWifi: () -> Unit,
     onNavigateHistory: () -> Unit,
     onNavigateUpdate: () -> Unit,
     onExportRecord: (ScanHistoryEntity) -> Unit
@@ -161,6 +163,28 @@ fun DashboardScreen(
                     subtitle = "Permisos de apps y ajustes",
                     icon = Icons.Rounded.PhoneAndroid,
                     onClick = onNavigateDeviceAudit,
+                    modifier = Modifier.weight(1f)
+                )
+                ActionModuleCard(
+                    title = "Wi-Fi y Red",
+                    subtitle = "Banda, canal, señal, IP y cifrado",
+                    icon = Icons.Rounded.Wifi,
+                    onClick = onNavigateWifi,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ActionModuleCard(
+                    title = "Historial local",
+                    subtitle = "Reportes PDF y análisis offline",
+                    icon = Icons.Rounded.History,
+                    onClick = onNavigateHistory,
                     modifier = Modifier.weight(1f)
                 )
                 ActionModuleCard(

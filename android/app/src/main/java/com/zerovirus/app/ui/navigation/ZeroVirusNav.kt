@@ -8,9 +8,11 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -22,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -36,12 +39,14 @@ import com.zerovirus.app.ui.screens.FileScannerScreen
 import com.zerovirus.app.ui.screens.HistoryScreen
 import com.zerovirus.app.ui.screens.LinkAnalyzerScreen
 import com.zerovirus.app.ui.screens.UpdateScreen
+import com.zerovirus.app.ui.screens.WifiNetworkScreen
 
 enum class ZeroVirusRoute(val route: String, val label: String, val icon: ImageVector) {
     Dashboard("dashboard", "Inicio", Icons.Rounded.Shield),
     Links("links", "Enlaces", Icons.Rounded.Link),
     Files("files", "Archivos", Icons.Rounded.FolderOpen),
     Device("device", "Equipo", Icons.Rounded.PhoneAndroid),
+    WifiNetwork("wifi", "Wi-Fi", Icons.Rounded.Wifi),
     History("history", "Historial", Icons.Rounded.History),
     Update("update", "Actualizar", Icons.Rounded.SystemUpdate)
 }
@@ -68,6 +73,9 @@ fun ZeroVirusAppScaffold(
     val deviceLoading by viewModel.deviceAuditLoading.collectAsStateWithLifecycle()
     val deviceResult by viewModel.deviceAuditResult.collectAsStateWithLifecycle()
     val lastAuditRecord by viewModel.lastAuditHistoryRecord.collectAsStateWithLifecycle()
+    val wifiLoading by viewModel.wifiLoading.collectAsStateWithLifecycle()
+    val wifiResult by viewModel.wifiResult.collectAsStateWithLifecycle()
+    val lastWifiRecord by viewModel.lastWifiHistoryRecord.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val exportTarget by viewModel.exportTarget.collectAsStateWithLifecycle()
 
@@ -93,6 +101,7 @@ fun ZeroVirusAppScaffold(
         ZeroVirusRoute.Links,
         ZeroVirusRoute.Files,
         ZeroVirusRoute.Device,
+        ZeroVirusRoute.WifiNetwork,
         ZeroVirusRoute.History
     )
 
@@ -122,7 +131,15 @@ fun ZeroVirusAppScaffold(
                         selected = currentRoute == item.route,
                         onClick = { navigateTo(item.route) },
                         icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = { Text(item.label, maxLines = 1) }
+                        label = {
+                            Text(
+                                text = item.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     )
                 }
             }
@@ -142,6 +159,7 @@ fun ZeroVirusAppScaffold(
                     onNavigateLinks = { navigateTo(ZeroVirusRoute.Links.route) },
                     onNavigateFiles = { navigateTo(ZeroVirusRoute.Files.route) },
                     onNavigateDeviceAudit = { navigateTo(ZeroVirusRoute.Device.route) },
+                    onNavigateWifi = { navigateTo(ZeroVirusRoute.WifiNetwork.route) },
                     onNavigateHistory = { navigateTo(ZeroVirusRoute.History.route) },
                     onNavigateUpdate = { navigateTo(ZeroVirusRoute.Update.route) },
                     onExportRecord = viewModel::openExportSheet
@@ -176,6 +194,16 @@ fun ZeroVirusAppScaffold(
                     lastHistoryRecord = lastAuditRecord,
                     themeMode = themeMode,
                     onRunAudit = viewModel::runDeviceAudit,
+                    onExportRecord = viewModel::openExportSheet
+                )
+            }
+            composable(ZeroVirusRoute.WifiNetwork.route) {
+                WifiNetworkScreen(
+                    isLoading = wifiLoading,
+                    result = wifiResult,
+                    lastHistoryRecord = lastWifiRecord,
+                    themeMode = themeMode,
+                    onRunAudit = viewModel::runWifiAudit,
                     onExportRecord = viewModel::openExportSheet
                 )
             }

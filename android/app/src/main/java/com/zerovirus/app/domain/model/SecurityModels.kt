@@ -9,7 +9,8 @@ enum class RiskLevel(val label: String, val weight: Int) {
 enum class ScanCategory(val label: String) {
     LINK("Enlace"),
     FILE_APK("Archivo / APK"),
-    DEVICE_AUDIT("Diagnóstico")
+    DEVICE_AUDIT("Diagnóstico"),
+    WIFI_NETWORK("Wi-Fi y Red")
 }
 
 enum class EngineFilter(val label: String) {
@@ -196,3 +197,79 @@ data class DeviceAuditResult(
     val recommendedSteps: List<String>,
     val auditedAtMillis: Long = System.currentTimeMillis()
 )
+
+enum class WifiBand(val label: String) {
+    BAND_2_4_GHZ("2.4 GHz"),
+    BAND_5_GHZ("5 GHz"),
+    BAND_6_GHZ("6 GHz"),
+    UNKNOWN("Desconocida")
+}
+
+enum class WifiSignalQuality(val label: String) {
+    EXCELENTE("Excelente"),
+    BUENA("Buena"),
+    REGULAR("Regular"),
+    DEBIL("Débil"),
+    DESCONOCIDA("Sin señal")
+}
+
+enum class WifiSecurityType(val label: String, val isEncrypted: Boolean?, val severity: RiskLevel) {
+    OPEN("Abierta (Sin cifrado)", false, RiskLevel.PELIGROSO),
+    WEP("WEP (Cifrado roto/obsoleto)", true, RiskLevel.PELIGROSO),
+    WPA_PSK("WPA / WPA2-PSK", true, RiskLevel.SEGURO),
+    WPA3_SAE("WPA3-SAE", true, RiskLevel.SEGURO),
+    ENTERPRISE("WPA2 / WPA3 Enterprise (802.1X)", true, RiskLevel.SEGURO),
+    OWE("OWE (Enhanced Open)", true, RiskLevel.SEGURO),
+    UNKNOWN("No determinado", null, RiskLevel.PRECAUCION)
+}
+
+enum class NetworkTransportType(val label: String) {
+    WIFI("Wi-Fi"),
+    CELLULAR("Datos móviles"),
+    ETHERNET("Ethernet"),
+    VPN("VPN"),
+    OTHER("Otra red"),
+    NONE("Sin conexión")
+}
+
+data class WifiPermissionStatus(
+    val hasFineLocation: Boolean,
+    val hasCoarseLocation: Boolean,
+    val isLocationServiceEnabled: Boolean
+) {
+    val hasAnyLocationPermission: Boolean get() = hasFineLocation || hasCoarseLocation
+    val canReadFullWifiDetails: Boolean get() = hasAnyLocationPermission && isLocationServiceEnabled
+}
+
+data class WifiNetworkAuditResult(
+    val isConnected: Boolean,
+    val wifiEnabled: Boolean,
+    val transportType: NetworkTransportType,
+    val hasInternetValidation: Boolean,
+    val isCaptivePortal: Boolean,
+    val isVpnActive: Boolean,
+    val ssid: String?,
+    val bssid: String?,
+    val frequencyMhz: Int?,
+    val band: WifiBand,
+    val channel: Int?,
+    val rssiDbm: Int?,
+    val signalPercent: Int?,
+    val signalQuality: WifiSignalQuality,
+    val linkSpeedMbps: Int?,
+    val rxLinkSpeedMbps: Int?,
+    val txLinkSpeedMbps: Int?,
+    val wifiStandardLabel: String?,
+    val localIpv4: String?,
+    val localIpv6: String?,
+    val gatewayIp: String?,
+    val dnsServers: List<String>,
+    val securityType: WifiSecurityType,
+    val permissionStatus: WifiPermissionStatus,
+    val riskScore: Int,
+    val riskLevel: RiskLevel,
+    val findings: List<SecurityFinding>,
+    val recommendations: List<String>,
+    val auditedAtMillis: Long = System.currentTimeMillis()
+)
+

@@ -5,6 +5,7 @@ import com.zerovirus.app.data.local.ThemePreferences
 import com.zerovirus.app.data.local.ZeroVirusDatabase
 import com.zerovirus.app.domain.analyzer.DeviceAuditor
 import com.zerovirus.app.domain.analyzer.FileApkScanner
+import com.zerovirus.app.domain.analyzer.WifiNetworkAuditor
 import com.zerovirus.app.updater.AppUpdater
 
 class ZeroVirusApp : Application() {
@@ -12,5 +13,6 @@ class ZeroVirusApp : Application() {
     val themePreferences: ThemePreferences by lazy { ThemePreferences(this) }
     val fileApkScanner: FileApkScanner by lazy { FileApkScanner(this) }
     val deviceAuditor: DeviceAuditor by lazy { DeviceAuditor(this) }
+    val wifiNetworkAuditor: WifiNetworkAuditor by lazy { WifiNetworkAuditor(this) }
     val appUpdater: AppUpdater by lazy { AppUpdater(this) }
 }

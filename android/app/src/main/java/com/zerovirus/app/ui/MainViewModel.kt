@@ -12,6 +12,7 @@ import com.zerovirus.app.domain.model.DeviceAuditResult
 import com.zerovirus.app.domain.model.FileScanResult
 import com.zerovirus.app.domain.model.LinkAnalysisResult
 import com.zerovirus.app.domain.model.ScanCategory
+import com.zerovirus.app.domain.model.WifiNetworkAuditResult
 import com.zerovirus.app.updater.ReleaseInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -76,6 +77,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastAuditHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
     val lastAuditHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastAuditHistoryRecord.asStateFlow()
+
+    private val _wifiLoading = MutableStateFlow(false)
+    val wifiLoading: StateFlow<Boolean> = _wifiLoading.asStateFlow()
+
+    private val _wifiResult = MutableStateFlow<WifiNetworkAuditResult?>(null)
+    val wifiResult: StateFlow<WifiNetworkAuditResult?> = _wifiResult.asStateFlow()
+
+    private val _lastWifiHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
+    val lastWifiHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastWifiHistoryRecord.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -252,6 +262,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _lastAuditHistoryRecord.value = entity.copy(id = id)
             } finally {
                 _deviceAuditLoading.value = false
+            }
+        }
+    }
+
+    fun runWifiAudit(saveToHistory: Boolean = true) {
+        if (_wifiLoading.value) return
+        _wifiLoading.value = true
+        viewModelScope.launch {
+            try {
+                val result = app.wifiNetworkAuditor.inspectCurrentNetwork()
+                _wifiResult.value = result
+
+                if (saveToHistory) {
+                    val networkTitle = result.ssid ?: result.transportType.label
+                    val details = buildString {
+                        appendLine("Red: $networkTitle (${result.transportType.label})")
+                        appendLine("Seguridad/Cifrado: ${result.securityType.label}")
+                        if (result.frequencyMhz != null) {
+                            appendLine(
+                                "Banda: ${result.band.label} · ${result.frequencyMhz} MHz" +
+                                    (result.channel?.let { " · Canal $it" } ?: "")
+                            )
+                        }
+                        if (result.rssiDbm != null) {
+                            appendLine("Señal: ${result.rssiDbm} dBm (${result.signalQuality.label})")
+                        }
+                        if (result.linkSpeedMbps != null) {
+                            appendLine("Velocidad de enlace: ${result.linkSpeedMbps} Mbps")
+                        }
+                        appendLine("IPv4 local: ${result.localIpv4 ?: "No asignada"}")
+                        result.localIpv6?.let { appendLine("IPv6 local: $it") }
+                        appendLine("Puerta de enlace: ${result.gatewayIp ?: "No detectada"}")
+                        appendLine(
+                            "DNS: ${
+                                if (result.dnsServers.isEmpty()) "No detectados"
+                                else result.dnsServers.joinToString(", ")
+                            }"
+                        )
+                        appendLine()
+                        appendLine("Auditoría rápida (${result.riskLevel.label} · ${result.riskScore}/100):")
+                        result.findings.forEach { finding ->
+                            appendLine("• [${finding.severity.label}] ${finding.title}")
+                            appendLine("  ${finding.detail}")
+                        }
+                        if (result.recommendations.isNotEmpty()) {
+                            appendLine()
+                            appendLine("Recomendaciones:")
+                            result.recommendations.forEach { rec -> appendLine("- $rec") }
+                        }
+                    }
+
+                    val summaryParts = buildList {
+                        add(result.securityType.label)
+                        if (result.band != com.zerovirus.app.domain.model.WifiBand.UNKNOWN) {
+                            add(result.band.label)
+                        }
+                        result.channel?.let { add("Canal $it") }
+                        result.rssiDbm?.let { add("$it dBm (${result.signalQuality.label})") }
+                    }
+
+                    val entity = ScanHistoryEntity(
+                        category = ScanCategory.WIFI_NETWORK.name,
+                        title = "Red: $networkTitle",
+                        target = result.localIpv4 ?: result.gatewayIp ?: result.transportType.label,
+                        riskLevel = result.riskLevel.name,
+                        riskScore = result.riskScore,
+                        summary = summaryParts.joinToString(" · "),
+                        detailsText = details.trim(),
+                        timestampMillis = result.auditedAtMillis
+                    )
+                    val id = dao.insert(entity)
+                    _lastWifiHistoryRecord.value = entity.copy(id = id)
+                }
+            } finally {
+                _wifiLoading.value = false
             }
         }
     }
