@@ -70,6 +70,16 @@ object LinkAnalyzer {
 
     private val executableExtensions = listOf(".apk", ".exe", ".scr", ".bat", ".cmd", ".msi", ".vbs", ".ps1")
 
+    private val twoPartPublicSuffixes = setOf(
+        "com.ar", "gob.ar", "gov.ar", "net.ar", "org.ar", "edu.ar", "tur.ar", "mil.ar",
+        "com.br", "org.br", "gov.br", "net.br",
+        "com.mx", "gob.mx", "org.mx",
+        "com.co", "gov.co", "com.pe", "gob.pe", "com.cl", "gob.cl", "com.uy", "gub.uy",
+        "com.es", "gob.es", "org.es",
+        "co.uk", "org.uk", "gov.uk", "ac.uk",
+        "com.au", "co.jp", "co.za"
+    )
+
     private val urlRegex = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"'\)\]]+""")
 
     fun extractFirstUrl(text: String): String {
@@ -234,7 +244,11 @@ object LinkAnalyzer {
         // 6. Subdominios engañosos / Suplantación de marca
         if (host.isNotBlank()) {
             val matchedBrand = protectedBrands.firstOrNull { rule ->
-                val containsKeyword = host.contains(rule.keyword)
+                val containsKeyword = if (rule.keyword.length <= 5) {
+                    Regex("""\b${Regex.escape(rule.keyword)}\b""").containsMatchIn(host)
+                } else {
+                    host.contains(rule.keyword)
+                }
                 val isOfficial = rule.officialDomains.any { official ->
                     baseHost == official || baseHost.endsWith(".$official")
                 }
@@ -250,12 +264,16 @@ object LinkAnalyzer {
                 )
             }
 
-            // Subdominios excesivos o guiones múltiples
-            val labels = host.split('.').filter { it.isNotBlank() }
-            if (labels.size >= 4) {
+            // Subdominios excesivos (ignorando 'www.' y sufijos públicos de dos niveles como .com.ar)
+            val labels = baseHost.split('.').filter { it.isNotBlank() }
+            val hasTwoPartSuffix = labels.size >= 3 &&
+                "${labels[labels.size - 2]}.${labels.last()}" in twoPartPublicSuffixes
+            val registrableLabelCount = if (hasTwoPartSuffix) 3 else 2
+            val extraSubdomainCount = (labels.size - registrableLabelCount).coerceAtLeast(0)
+            if (extraSubdomainCount >= 2) {
                 score += 18
                 findings += SecurityFinding(
-                    title = "Subdominios encadenados (${labels.size} niveles)",
+                    title = "Subdominios encadenados ($extraSubdomainCount niveles extra)",
                     detail = "Múltiples subdominios ($host) pueden usarse para empujar el dominio real fuera de la vista en pantallas móviles.",
                     severity = RiskLevel.PRECAUCION
                 )
@@ -302,8 +320,8 @@ object LinkAnalyzer {
         // 8. Palabras clave de phishing y redirecciones abiertas en ruta/parámetros
         val pathAndQuery = "$path?$query"
         val foundTokens = phishingTokens.filter { token ->
-            Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(pathAndQuery) ||
-                host.contains(token)
+            val pattern = Regex("""\b${Regex.escape(token)}\b""")
+            pattern.containsMatchIn(pathAndQuery) || pattern.containsMatchIn(host)
         }.distinct()
 
         if (foundTokens.isNotEmpty()) {

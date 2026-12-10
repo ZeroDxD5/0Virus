@@ -31,5 +31,18 @@ class LinkAnalyzerTest {
     fun `recognizes clean official https link as safe`() {
         val result = LinkAnalyzer.analyze("https://www.mercadopago.com.ar/ayuda")
         assertEquals(RiskLevel.SEGURO, result.riskLevel)
+        assertEquals(0, result.riskScore)
+
+        val subdomainOfficial = LinkAnalyzer.analyze("https://ayuda.mercadopago.com.ar/tarifas")
+        assertEquals(RiskLevel.SEGURO, subdomainOfficial.riskLevel)
+
+        val bankOfficial = LinkAnalyzer.analyze("https://www.bna.com.ar/Personas")
+        assertEquals(RiskLevel.SEGURO, bankOfficial.riskLevel)
+    }
+
+    @Test
+    fun `detects excessive chained subdomains as caution`() {
+        val result = LinkAnalyzer.analyze("https://seguridad.portal.clientes.ejemplo-desconocido.com/inicio")
+        assertEquals(RiskLevel.PRECAUCION, result.riskLevel)
     }
 }
