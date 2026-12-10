@@ -76,6 +76,9 @@ fun ZeroVirusAppScaffold(
     val wifiLoading by viewModel.wifiLoading.collectAsStateWithLifecycle()
     val wifiResult by viewModel.wifiResult.collectAsStateWithLifecycle()
     val lastWifiRecord by viewModel.lastWifiHistoryRecord.collectAsStateWithLifecycle()
+    val savedWifiNetworks by viewModel.savedWifiNetworks.collectAsStateWithLifecycle()
+    val dnsTesting by viewModel.dnsTesting.collectAsStateWithLifecycle()
+    val dnsResults by viewModel.dnsResults.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val exportTarget by viewModel.exportTarget.collectAsStateWithLifecycle()
 
@@ -202,8 +205,15 @@ fun ZeroVirusAppScaffold(
                     isLoading = wifiLoading,
                     result = wifiResult,
                     lastHistoryRecord = lastWifiRecord,
+                    savedNetworks = savedWifiNetworks,
+                    dnsTesting = dnsTesting,
+                    dnsResults = dnsResults,
                     themeMode = themeMode,
                     onRunAudit = viewModel::runWifiAudit,
+                    onSaveWifiNetwork = viewModel::saveOrUpdateWifiNetwork,
+                    onClearWifiCredentials = viewModel::clearWifiCredentials,
+                    onDeleteWifiNetwork = viewModel::deleteWifiNetwork,
+                    onRunDnsLatencyTest = viewModel::runDnsLatencyTest,
                     onExportRecord = viewModel::openExportSheet
                 )
             }

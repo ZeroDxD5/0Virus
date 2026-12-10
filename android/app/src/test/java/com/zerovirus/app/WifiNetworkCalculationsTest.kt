@@ -1,7 +1,9 @@
 package com.zerovirus.app
 
+import com.zerovirus.app.data.local.WifiNetworkEntity
 import com.zerovirus.app.domain.analyzer.WifiCalculations
 import com.zerovirus.app.domain.model.ChannelTrafficLevel
+import com.zerovirus.app.domain.model.DnsLatencyResult
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.VisibleWifiAp
@@ -196,5 +198,45 @@ class WifiNetworkCalculationsTest {
             listOf("http://192.168.0.1", "http://192.168.1.1"),
             WifiCalculations.resolveRouterUrls(null)
         )
+    }
+
+    @Test
+    fun `filters saved wifi networks and validates dns profiles and fastest latency selection`() {
+        val networks = listOf(
+            WifiNetworkEntity("Casa_5G", "5 GHz", 36, "WPA3-SAE", 1000L, 5, "clave123", "Router principal"),
+            WifiNetworkEntity("Oficina_Norte", "2.4 GHz", 6, "WPA / WPA2-PSK", 900L, 2, "", "Piso 3 invitados"),
+            WifiNetworkEntity("CafePublico", "2.4 GHz", 11, "Abierta (Sin cifrado)", 800L, 1, "", "")
+        )
+
+        assertEquals(3, WifiCalculations.filterSavedWifiNetworks(networks, "").size)
+        assertEquals(listOf("Oficina_Norte"), WifiCalculations.filterSavedWifiNetworks(networks, "invitados").map { it.ssid })
+        assertEquals(listOf("Casa_5G"), WifiCalculations.filterSavedWifiNetworks(networks, "wpa3").map { it.ssid })
+
+        assertTrue(WifiCalculations.isValidIpAddress("1.1.1.1"))
+        assertTrue(WifiCalculations.isValidIpAddress("94.140.14.14"))
+        assertFalse(WifiCalculations.isValidIpAddress("999.1.1.1"))
+        assertFalse(WifiCalculations.isValidIpAddress("not an ip"))
+
+        assertTrue(WifiCalculations.isValidDnsHostname("one.one.one.one"))
+        assertTrue(WifiCalculations.isValidDnsHostname("dns.google"))
+        assertTrue(WifiCalculations.isValidDnsHostname("dns.adguard-dns.com"))
+        assertFalse(WifiCalculations.isValidDnsHostname("https://dns.google"))
+
+        val packet = WifiCalculations.buildMinimalDnsQueryPacket("example.com")
+        assertEquals(29, packet.size)
+        assertEquals(0x12.toByte(), packet[0])
+        assertEquals(0x34.toByte(), packet[1])
+
+        val latencyResults = listOf(
+            DnsLatencyResult("google", "Google", "8.8.8.8:53", true, 34L, "UDP DNS"),
+            DnsLatencyResult("cloudflare", "Cloudflare", "1.1.1.1:53", true, 17L, "UDP DNS"),
+            DnsLatencyResult("adguard", "AdGuard", "94.140.14.14:53", false, null, "Sin respuesta")
+        )
+        val fastest = WifiCalculations.pickFastestDnsResult(latencyResults)
+        assertNotNull(fastest)
+        assertEquals("cloudflare", fastest!!.profileId)
+        assertEquals(17L, fastest.latencyMs)
+
+        assertEquals(3, WifiCalculations.DEFAULT_DNS_PROFILES.size)
     }
 }

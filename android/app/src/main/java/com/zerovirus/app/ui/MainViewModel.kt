@@ -7,10 +7,15 @@ import androidx.lifecycle.viewModelScope
 import com.zerovirus.app.ZeroVirusApp
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.data.local.WifiNetworkEntity
 import com.zerovirus.app.domain.analyzer.LinkAnalyzer
+import com.zerovirus.app.domain.analyzer.WifiCalculations
 import com.zerovirus.app.domain.model.DeviceAuditResult
+import com.zerovirus.app.domain.model.DnsLatencyResult
+import com.zerovirus.app.domain.model.DnsProfile
 import com.zerovirus.app.domain.model.FileScanResult
 import com.zerovirus.app.domain.model.LinkAnalysisResult
+import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.ScanCategory
 import com.zerovirus.app.domain.model.WifiNetworkAuditResult
 import com.zerovirus.app.updater.ReleaseInfo
@@ -42,10 +47,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as ZeroVirusApp
     private val dao = app.database.scanHistoryDao()
+    private val wifiDao = app.database.wifiNetworkDao()
+    private var lastAutoRecordedSsid: String? = null
 
     val themeMode: StateFlow<ThemeMode> = app.themePreferences.themeMode
 
     val history: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedWifiNetworks: StateFlow<List<WifiNetworkEntity>> = wifiDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _linkInput = MutableStateFlow("")
@@ -86,6 +96,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastWifiHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
     val lastWifiHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastWifiHistoryRecord.asStateFlow()
+
+    private val _dnsTesting = MutableStateFlow(false)
+    val dnsTesting: StateFlow<Boolean> = _dnsTesting.asStateFlow()
+
+    private val _dnsResults = MutableStateFlow<List<DnsLatencyResult>>(emptyList())
+    val dnsResults: StateFlow<List<DnsLatencyResult>> = _dnsResults.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -274,6 +290,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = app.wifiNetworkAuditor.inspectCurrentNetwork()
                 _wifiResult.value = result
 
+                if (result.transportType == NetworkTransportType.WIFI && !result.ssid.isNullOrBlank()) {
+                    val ssidKey = result.ssid.trim()
+                    val existing = wifiDao.getBySsid(ssidKey)
+                    val shouldIncrement = existing == null || saveToHistory || lastAutoRecordedSsid != ssidKey
+                    val nextCount = when {
+                        existing == null -> 1
+                        shouldIncrement -> existing.connectionCount + 1
+                        else -> existing.connectionCount
+                    }
+                    wifiDao.upsert(
+                        WifiNetworkEntity(
+                            ssid = ssidKey,
+                            band = result.band.label,
+                            channel = result.channel ?: existing?.channel,
+                            securityType = result.securityType.label,
+                            lastConnectedAtMillis = result.auditedAtMillis,
+                            connectionCount = nextCount,
+                            savedPassword = existing?.savedPassword.orEmpty(),
+                            note = existing?.note.orEmpty()
+                        )
+                    )
+                    lastAutoRecordedSsid = ssidKey
+                }
+
                 if (saveToHistory) {
                     val networkTitle = result.ssid ?: result.transportType.label
                     val details = buildString {
@@ -350,6 +390,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _wifiLoading.value = false
+            }
+        }
+    }
+
+    fun saveOrUpdateWifiNetwork(
+        ssid: String,
+        band: String,
+        channel: Int?,
+        securityType: String,
+        savedPassword: String,
+        note: String
+    ) {
+        val cleanSsid = ssid.trim()
+        if (cleanSsid.isEmpty()) return
+        viewModelScope.launch {
+            val existing = wifiDao.getBySsid(cleanSsid)
+            if (existing != null) {
+                wifiDao.upsert(
+                    existing.copy(
+                        band = band.ifBlank { existing.band },
+                        channel = channel ?: existing.channel,
+                        securityType = securityType.ifBlank { existing.securityType },
+                        savedPassword = savedPassword,
+                        note = note.trim()
+                    )
+                )
+            } else {
+                wifiDao.upsert(
+                    WifiNetworkEntity(
+                        ssid = cleanSsid,
+                        band = band.ifBlank { "Desconocida" },
+                        channel = channel,
+                        securityType = securityType.ifBlank { "No determinado" },
+                        lastConnectedAtMillis = System.currentTimeMillis(),
+                        connectionCount = 1,
+                        savedPassword = savedPassword,
+                        note = note.trim()
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearWifiCredentials(ssid: String) {
+        viewModelScope.launch {
+            wifiDao.updateCredentials(ssid = ssid, savedPassword = "", note = "")
+        }
+    }
+
+    fun deleteWifiNetwork(ssid: String) {
+        viewModelScope.launch {
+            wifiDao.deleteBySsid(ssid)
+        }
+    }
+
+    fun runDnsLatencyTest(customProfile: DnsProfile? = null) {
+        if (_dnsTesting.value) return
+        _dnsTesting.value = true
+        viewModelScope.launch {
+            try {
+                val profiles = buildList {
+                    addAll(WifiCalculations.DEFAULT_DNS_PROFILES)
+                    if (customProfile != null && (
+                        WifiCalculations.isValidIpAddress(customProfile.primaryIp) ||
+                            WifiCalculations.isValidDnsHostname(customProfile.privateDnsHostname)
+                        )
+                    ) {
+                        add(customProfile)
+                    }
+                }
+                _dnsResults.value = app.wifiNetworkAuditor.measureDnsLatency(profiles)
+            } finally {
+                _dnsTesting.value = false
             }
         }
     }

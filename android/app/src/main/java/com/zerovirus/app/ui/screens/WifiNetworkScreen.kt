@@ -23,19 +23,32 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SettingsInputAntenna
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiFind
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,10 +57,13 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,17 +74,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.data.local.WifiNetworkEntity
 import com.zerovirus.app.domain.analyzer.WifiCalculations
 import com.zerovirus.app.domain.model.ChannelCongestionInfo
 import com.zerovirus.app.domain.model.ChannelRecommendation
 import com.zerovirus.app.domain.model.ChannelTrafficLevel
+import com.zerovirus.app.domain.model.DnsLatencyResult
+import com.zerovirus.app.domain.model.DnsProfile
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.WifiBand
@@ -79,17 +103,35 @@ import com.zerovirus.app.domain.model.WifiSignalQuality
 import com.zerovirus.app.ui.components.FindingItemCard
 import com.zerovirus.app.ui.components.RiskStatusBanner
 import com.zerovirus.app.ui.components.riskColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun WifiNetworkScreen(
     isLoading: Boolean,
     result: WifiNetworkAuditResult?,
     lastHistoryRecord: ScanHistoryEntity?,
+    savedNetworks: List<WifiNetworkEntity>,
+    dnsTesting: Boolean,
+    dnsResults: List<DnsLatencyResult>,
     themeMode: ThemeMode,
     onRunAudit: (saveToHistory: Boolean) -> Unit,
+    onSaveWifiNetwork: (
+        ssid: String,
+        band: String,
+        channel: Int?,
+        securityType: String,
+        savedPassword: String,
+        note: String
+    ) -> Unit,
+    onClearWifiCredentials: (ssid: String) -> Unit,
+    onDeleteWifiNetwork: (ssid: String) -> Unit,
+    onRunDnsLatencyTest: (customProfile: DnsProfile?) -> Unit,
     onExportRecord: (ScanHistoryEntity) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     var selectedBandFilter by rememberSaveable(result?.auditedAtMillis) {
         mutableStateOf(
@@ -100,6 +142,10 @@ fun WifiNetworkScreen(
             }
         )
     }
+
+    var wifiSearchQuery by rememberSaveable { mutableStateOf("") }
+    var editingNetwork by remember { mutableStateOf<WifiNetworkEntity?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -139,6 +185,10 @@ fun WifiNetworkScreen(
         }
     }
 
+    val filteredSavedNetworks = remember(savedNetworks, wifiSearchQuery) {
+        WifiCalculations.filterSavedWifiNetworks(savedNetworks, wifiSearchQuery)
+    }
+
     val routerUrls = remember(result?.gatewayIp) {
         WifiCalculations.resolveRouterUrls(result?.gatewayIp)
     }
@@ -153,6 +203,29 @@ fun WifiNetworkScreen(
         }
     }
 
+    if (showAddDialog || editingNetwork != null) {
+        WifiNetworkEditDialog(
+            existing = editingNetwork,
+            defaultBand = result?.band?.label ?: "2.4 GHz",
+            defaultSecurity = result?.securityType?.label ?: "WPA / WPA2-PSK",
+            onDismiss = {
+                showAddDialog = false
+                editingNetwork = null
+            },
+            onSave = { ssid, band, channel, security, password, note ->
+                onSaveWifiNetwork(ssid, band, channel, security, password, note)
+                showAddDialog = false
+                editingNetwork = null
+            },
+            onClearCredentials = editingNetwork?.let { net ->
+                {
+                    onClearWifiCredentials(net.ssid)
+                    editingNetwork = null
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -164,7 +237,7 @@ fun WifiNetworkScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Inspección 100% local de banda, canal, saturación por canal, señal, cifrado, puerta de enlace y DNS.",
+                text = "Inspección 100% local de canales, señal, IP/DNS, asistente de latencia DNS e historial de redes Wi-Fi.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -507,7 +580,116 @@ fun WifiNetworkScreen(
                     }
                 )
             }
+        }
 
+        // Asistente y cambiador rápido de DNS (siempre disponible offline/online)
+        item {
+            DnsAssistantCard(
+                activeDnsServers = result?.dnsServers.orEmpty(),
+                dnsTesting = dnsTesting,
+                dnsResults = dnsResults,
+                themeMode = themeMode,
+                onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+                onRunLatencyTest = onRunDnsLatencyTest,
+                onOpenNetworkSettings = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
+                },
+                onOpenWifiSettings = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                }
+            )
+        }
+
+        // Historial local de redes Wi-Fi y claves/notas guardadas (Room)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Historial de redes Wi-Fi y claves (${savedNetworks.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Almacenamiento local en Room; las claves se guardan manualmente en el equipo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilledTonalButton(onClick = { showAddDialog = true }) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Agregar")
+                    }
+                }
+
+                if (savedNetworks.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = wifiSearchQuery,
+                        onValueChange = { wifiSearchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (wifiSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { wifiSearchQuery = "" }) {
+                                    Icon(Icons.Rounded.Clear, contentDescription = "Limpiar búsqueda")
+                                }
+                            }
+                        },
+                        placeholder = { Text("Buscar por SSID, banda, seguridad o nota...") }
+                    )
+                }
+            }
+        }
+
+        if (savedNetworks.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(
+                        text = "Aún no hay redes registradas. Cuando te conectes a una red Wi-Fi con SSID visible se guardará aquí automáticamente, o puedes agregar una manualmente.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else if (filteredSavedNetworks.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(
+                        text = "Ninguna red guardada coincide con \"$wifiSearchQuery\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(filteredSavedNetworks, key = { it.ssid }) { network ->
+                SavedWifiNetworkCard(
+                    network = network,
+                    isCurrentConnected = result?.ssid != null && result.ssid == network.ssid,
+                    onCopyPassword = { pwd -> clipboard.setText(AnnotatedString(pwd)) },
+                    onEdit = { editingNetwork = network },
+                    onClearCredentials = { onClearWifiCredentials(network.ssid) },
+                    onDelete = { onDeleteWifiNetwork(network.ssid) }
+                )
+            }
+        }
+
+        if (result != null) {
             item {
                 Text(
                     text = "Auditoría rápida de seguridad (${result.findings.size})",
@@ -547,6 +729,658 @@ fun WifiNetworkScreen(
             }
         }
     }
+}
+
+@Composable
+private fun DnsAssistantCard(
+    activeDnsServers: List<String>,
+    dnsTesting: Boolean,
+    dnsResults: List<DnsLatencyResult>,
+    themeMode: ThemeMode,
+    onCopyText: (String) -> Unit,
+    onRunLatencyTest: (customProfile: DnsProfile?) -> Unit,
+    onOpenNetworkSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit
+) {
+    val profiles = remember { WifiCalculations.DEFAULT_DNS_PROFILES }
+    var selectedProfileId by rememberSaveable { mutableStateOf(profiles.first().id) }
+    var customPrimaryIp by rememberSaveable { mutableStateOf("") }
+    var customSecondaryIp by rememberSaveable { mutableStateOf("") }
+    var customHostname by rememberSaveable { mutableStateOf("") }
+    var copiedFeedback by remember { mutableStateOf<String?>(null) }
+
+    val customProfile = remember(customPrimaryIp, customSecondaryIp, customHostname) {
+        DnsProfile(
+            id = "custom",
+            name = "Personalizado",
+            description = "Servidor DNS definido por el usuario",
+            primaryIp = customPrimaryIp.trim(),
+            secondaryIp = customSecondaryIp.trim(),
+            privateDnsHostname = customHostname.trim(),
+            isCustom = true
+        )
+    }
+
+    val activeProfile = remember(selectedProfileId, customProfile) {
+        profiles.firstOrNull { it.id == selectedProfileId } ?: customProfile
+    }
+
+    val fastestResult = remember(dnsResults) {
+        WifiCalculations.pickFastestDnsResult(dnsResults)
+    }
+
+    val (safeAccent, safeContainer) = riskColors(RiskLevel.SEGURO, themeMode)
+    val (cautionAccent, _) = riskColors(RiskLevel.PRECAUCION, themeMode)
+    val (dangerAccent, _) = riskColors(RiskLevel.PELIGROSO, themeMode)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = "Asistente y cambiador rápido de DNS",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (activeDnsServers.isNotEmpty()) {
+                            "DNS activo actual: ${activeDnsServers.joinToString(", ")}"
+                        } else {
+                            "Compara latencia DNS y copia el perfil recomendado"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(profiles, key = { it.id }) { profile ->
+                    FilterChip(
+                        selected = selectedProfileId == profile.id,
+                        onClick = {
+                            selectedProfileId = profile.id
+                            copiedFeedback = null
+                        },
+                        label = { Text(profile.name) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedProfileId == "custom",
+                        onClick = {
+                            selectedProfileId = "custom"
+                            copiedFeedback = null
+                        },
+                        label = { Text("Personalizado") }
+                    )
+                }
+            }
+
+            if (activeProfile.isCustom) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = customPrimaryIp,
+                        onValueChange = { customPrimaryIp = it },
+                        label = { Text("IP DNS primaria (ej. 9.9.9.9)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = customPrimaryIp.isNotBlank() && !WifiCalculations.isValidIpAddress(customPrimaryIp)
+                    )
+                    OutlinedTextField(
+                        value = customSecondaryIp,
+                        onValueChange = { customSecondaryIp = it },
+                        label = { Text("IP DNS secundaria (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = customSecondaryIp.isNotBlank() && !WifiCalculations.isValidIpAddress(customSecondaryIp)
+                    )
+                    OutlinedTextField(
+                        value = customHostname,
+                        onValueChange = { customHostname = it },
+                        label = { Text("Hostname DNS privado (ej. dns.quad9.net)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = customHostname.isNotBlank() && !WifiCalculations.isValidDnsHostname(customHostname)
+                    )
+                }
+            } else {
+                Text(
+                    text = activeProfile.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Bloque de valores listos para copiar con un toque
+            val ipsCombined = listOf(activeProfile.primaryIp, activeProfile.secondaryIp)
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hostname DNS privado (Android 9+)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = activeProfile.privateDnsHostname.ifBlank { "No definido" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        enabled = activeProfile.privateDnsHostname.isNotBlank(),
+                        onClick = {
+                            onCopyText(activeProfile.privateDnsHostname)
+                            copiedFeedback = "Hostname copiado: ${activeProfile.privateDnsHostname}"
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copiar")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Servidores IP (IP estática / router)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = ipsCombined.ifBlank { "No definidas" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        enabled = ipsCombined.isNotBlank(),
+                        onClick = {
+                            onCopyText(ipsCombined)
+                            copiedFeedback = "IPs copiadas: $ipsCombined"
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copiar IPs")
+                    }
+                }
+            }
+
+            if (copiedFeedback != null) {
+                Text(
+                    text = copiedFeedback!!,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = safeAccent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Button(
+                onClick = {
+                    val customToTest = if (
+                        WifiCalculations.isValidIpAddress(customProfile.primaryIp) ||
+                        WifiCalculations.isValidDnsHostname(customProfile.privateDnsHostname)
+                    ) {
+                        customProfile
+                    } else {
+                        null
+                    }
+                    onRunLatencyTest(customToTest)
+                },
+                enabled = !dnsTesting,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (dnsTesting) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Midiendo latencia DNS...")
+                } else {
+                    Icon(Icons.Rounded.Speed, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Probar latencia y sugerir el más rápido")
+                }
+            }
+
+            if (dnsResults.isNotEmpty()) {
+                if (fastestResult != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(safeContainer)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = safeAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Sugerencia: ${fastestResult.profileName} fue el más rápido (${fastestResult.latencyMs} ms vía ${fastestResult.methodLabel}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = safeAccent
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    dnsResults.forEach { res ->
+                        val isFastest = fastestResult?.profileId == res.profileId
+                        val statusColor = when {
+                            !res.isReachable || res.latencyMs == null -> dangerAccent
+                            res.latencyMs <= 60L -> safeAccent
+                            res.latencyMs <= 140L -> cautionAccent
+                            else -> dangerAccent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = res.profileName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (isFastest) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(safeContainer)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Más rápido",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = safeAccent
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "${res.targetTested} · ${res.methodLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Text(
+                                text = res.latencyMs?.let { "$it ms" } ?: "Sin respuesta",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenNetworkSettings,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("DNS privado / Red", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onOpenWifiSettings,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ajustes Wi-Fi", maxLines = 1)
+                }
+            }
+
+            Text(
+                text = "En Android sin root, el DNS privado (hostname) o DNS estático se aplica manualmente desde los Ajustes de Red o Wi-Fi del sistema.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SavedWifiNetworkCard(
+    network: WifiNetworkEntity,
+    isCurrentConnected: Boolean,
+    onCopyPassword: (String) -> Unit,
+    onEdit: () -> Unit,
+    onClearCredentials: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var revealPassword by rememberSaveable(network.ssid) { mutableStateOf(false) }
+    var copiedNotice by remember(network.ssid) { mutableStateOf(false) }
+    val dateStr = remember(network.lastConnectedAtMillis) {
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+            .format(Date(network.lastConnectedAtMillis))
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = network.ssid,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isCurrentConnected) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Conectada",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    val meta = buildList {
+                        add(network.band)
+                        network.channel?.let { add("Canal $it") }
+                        add(network.securityType)
+                    }.joinToString(" · ")
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Última: $dateStr · ${network.connectionCount} ${
+                            if (network.connectionCount == 1) "conexión" else "conexiones"
+                        }",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row {
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Editar clave o nota")
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Eliminar red del historial")
+                    }
+                }
+            }
+
+            if (network.savedPassword.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (revealPassword) network.savedPassword else "••••••••••••",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(onClick = { revealPassword = !revealPassword }) {
+                        Icon(
+                            imageVector = if (revealPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (revealPassword) "Ocultar clave" else "Mostrar clave"
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onCopyPassword(network.savedPassword)
+                            copiedNotice = true
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copiar clave")
+                    }
+                }
+                if (copiedNotice) {
+                    Text(
+                        text = "Contraseña copiada al portapapeles.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (network.note.isNotBlank()) {
+                Text(
+                    text = "Nota: ${network.note}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (network.savedPassword.isNotBlank() || network.note.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onClearCredentials) {
+                        Text("Borrar clave y nota")
+                    }
+                }
+            } else {
+                TextButton(onClick = onEdit) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Guardar clave o nota manual")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WifiNetworkEditDialog(
+    existing: WifiNetworkEntity?,
+    defaultBand: String,
+    defaultSecurity: String,
+    onDismiss: () -> Unit,
+    onSave: (
+        ssid: String,
+        band: String,
+        channel: Int?,
+        securityType: String,
+        savedPassword: String,
+        note: String
+    ) -> Unit,
+    onClearCredentials: (() -> Unit)?
+) {
+    val isEditing = existing != null
+    var ssid by remember { mutableStateOf(existing?.ssid.orEmpty()) }
+    var band by remember { mutableStateOf(existing?.band ?: defaultBand) }
+    var channelText by remember { mutableStateOf(existing?.channel?.toString().orEmpty()) }
+    var security by remember { mutableStateOf(existing?.securityType ?: defaultSecurity) }
+    var password by remember { mutableStateOf(existing?.savedPassword.orEmpty()) }
+    var showPassword by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf(existing?.note.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isEditing) "Editar red: ${existing?.ssid}" else "Agregar red Wi-Fi local") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isEditing) {
+                    OutlinedTextField(
+                        value = ssid,
+                        onValueChange = { ssid = it },
+                        label = { Text("Nombre de red (SSID)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = band,
+                            onValueChange = { band = it },
+                            label = { Text("Banda") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = channelText,
+                            onValueChange = { channelText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Canal") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = security,
+                        onValueChange = { security = it },
+                        label = { Text("Seguridad (ej. WPA2-PSK)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Contraseña guardada (opcional)") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Ocultar" else "Mostrar"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Nota opcional (ej. Router oficina, clave invitados)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (isEditing && onClearCredentials != null && (existing?.savedPassword?.isNotBlank() == true || existing?.note?.isNotBlank() == true)) {
+                    TextButton(onClick = onClearCredentials) {
+                        Text("Borrar clave y nota guardadas")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = ssid.trim().isNotEmpty(),
+                onClick = {
+                    onSave(
+                        ssid.trim(),
+                        band.trim(),
+                        channelText.toIntOrNull(),
+                        security.trim(),
+                        password,
+                        note.trim()
+                    )
+                }
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

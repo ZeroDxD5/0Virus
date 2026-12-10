@@ -328,3 +328,24 @@ data class WifiNetworkAuditResult(
     val auditedAtMillis: Long = System.currentTimeMillis()
 )
 
+data class DnsProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val primaryIp: String,
+    val secondaryIp: String,
+    val privateDnsHostname: String,
+    val isCustom: Boolean = false
+)
+
+data class DnsLatencyResult(
+    val profileId: String,
+    val profileName: String,
+    val targetTested: String,
+    val isReachable: Boolean,
+    val latencyMs: Long?,
+    val methodLabel: String,
+    val errorMessage: String? = null
+)
+
+

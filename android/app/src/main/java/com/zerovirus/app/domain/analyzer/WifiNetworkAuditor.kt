@@ -12,9 +12,12 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.zerovirus.app.data.local.WifiNetworkEntity
 import com.zerovirus.app.domain.model.ChannelCongestionInfo
 import com.zerovirus.app.domain.model.ChannelRecommendation
 import com.zerovirus.app.domain.model.ChannelTrafficLevel
+import com.zerovirus.app.domain.model.DnsLatencyResult
+import com.zerovirus.app.domain.model.DnsProfile
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.SecurityFinding
@@ -26,9 +29,18 @@ import com.zerovirus.app.domain.model.WifiScanStatus
 import com.zerovirus.app.domain.model.WifiSecurityType
 import com.zerovirus.app.domain.model.WifiSignalQuality
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -45,6 +57,83 @@ object WifiCalculations {
     private val ALL_24_CHANNELS = (1..13).toList()
     private val STANDARD_5_CHANNELS = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
     private val STANDARD_6_CHANNELS = listOf(1, 5, 21, 37, 53, 69, 85, 101)
+
+    val DEFAULT_DNS_PROFILES: List<DnsProfile> = listOf(
+        DnsProfile(
+            id = "cloudflare",
+            name = "Cloudflare",
+            description = "Alta velocidad y privacidad sin registro de consultas",
+            primaryIp = "1.1.1.1",
+            secondaryIp = "1.0.0.1",
+            privateDnsHostname = "one.one.one.one"
+        ),
+        DnsProfile(
+            id = "google",
+            name = "Google",
+            description = "Resolución global estable y baja latencia",
+            primaryIp = "8.8.8.8",
+            secondaryIp = "8.8.4.4",
+            privateDnsHostname = "dns.google"
+        ),
+        DnsProfile(
+            id = "adguard",
+            name = "AdGuard",
+            description = "Bloqueo de anuncios, rastreadores y dominios maliciosos",
+            primaryIp = "94.140.14.14",
+            secondaryIp = "94.140.15.15",
+            privateDnsHostname = "dns.adguard-dns.com"
+        )
+    )
+
+    private val IPV4_REGEX = Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
+    private val HOSTNAME_REGEX = Regex("^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$")
+
+    fun isValidIpAddress(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (IPV4_REGEX.matches(trimmed)) return true
+        return trimmed.contains(':') && trimmed.none { it.isWhitespace() }
+    }
+
+    fun isValidDnsHostname(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return HOSTNAME_REGEX.matches(trimmed)
+    }
+
+    fun filterSavedWifiNetworks(
+        networks: List<WifiNetworkEntity>,
+        query: String
+    ): List<WifiNetworkEntity> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return networks
+        return networks.filter { net ->
+            net.ssid.lowercase().contains(q) ||
+                net.note.lowercase().contains(q) ||
+                net.band.lowercase().contains(q) ||
+                net.securityType.lowercase().contains(q)
+        }
+    }
+
+    fun pickFastestDnsResult(results: List<DnsLatencyResult>): DnsLatencyResult? {
+        return results
+            .filter { it.isReachable && it.latencyMs != null }
+            .minByOrNull { it.latencyMs ?: Long.MAX_VALUE }
+    }
+
+    fun buildMinimalDnsQueryPacket(domain: String = "example.com"): ByteArray {
+        val out = ByteArrayOutputStream()
+        // Header RFC 1035: ID=0x1234, Flags=0x0100 (RD), QDCOUNT=1, AN/NS/AR=0
+        out.write(byteArrayOf(0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+        domain.trim('.').split('.').filter { it.isNotEmpty() }.forEach { label ->
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.write(bytes.size and 0x3F)
+            out.write(bytes)
+        }
+        out.write(0x00) // Fin del QNAME
+        out.write(byteArrayOf(0x00, 0x01)) // QTYPE = A
+        out.write(byteArrayOf(0x00, 0x01)) // QCLASS = IN
+        return out.toByteArray()
+    }
 
     fun frequencyToBand(freqMhz: Int?): WifiBand {
         if (freqMhz == null || freqMhz <= 0) return WifiBand.UNKNOWN
@@ -962,5 +1051,109 @@ class WifiNetworkAuditor(private val context: Context) {
             .mapNotNull { it.hostAddress?.substringBefore('%') }
             .filter { it.isNotBlank() }
             .distinct()
+    }
+
+    suspend fun measureDnsLatency(profiles: List<DnsProfile>): List<DnsLatencyResult> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            profiles.map { profile ->
+                async { probeSingleDnsProfile(profile) }
+            }.awaitAll()
+        }
+    }
+
+    private fun probeSingleDnsProfile(profile: DnsProfile): DnsLatencyResult {
+        val primaryIp = profile.primaryIp.trim()
+        val secondaryIp = profile.secondaryIp.trim()
+        val hostname = profile.privateDnsHostname.trim()
+        val candidatesIp = listOf(primaryIp, secondaryIp).filter { WifiCalculations.isValidIpAddress(it) }
+
+        for (ip in candidatesIp) {
+            val udpMs = measureUdpDnsQueryMs(ip)
+            if (udpMs != null) {
+                return DnsLatencyResult(
+                    profileId = profile.id,
+                    profileName = profile.name,
+                    targetTested = "$ip:53",
+                    isReachable = true,
+                    latencyMs = udpMs,
+                    methodLabel = "UDP DNS"
+                )
+            }
+            val tcpDotMs = measureTcpConnectMs(ip, 853)
+            if (tcpDotMs != null) {
+                return DnsLatencyResult(
+                    profileId = profile.id,
+                    profileName = profile.name,
+                    targetTested = "$ip:853",
+                    isReachable = true,
+                    latencyMs = tcpDotMs,
+                    methodLabel = "TCP DoT"
+                )
+            }
+            val tcpDnsMs = measureTcpConnectMs(ip, 53)
+            if (tcpDnsMs != null) {
+                return DnsLatencyResult(
+                    profileId = profile.id,
+                    profileName = profile.name,
+                    targetTested = "$ip:53",
+                    isReachable = true,
+                    latencyMs = tcpDnsMs,
+                    methodLabel = "TCP DNS"
+                )
+            }
+        }
+
+        if (WifiCalculations.isValidDnsHostname(hostname)) {
+            val hostMs = measureTcpConnectMs(hostname, 853)
+            if (hostMs != null) {
+                return DnsLatencyResult(
+                    profileId = profile.id,
+                    profileName = profile.name,
+                    targetTested = "$hostname:853",
+                    isReachable = true,
+                    latencyMs = hostMs,
+                    methodLabel = "DoT Hostname"
+                )
+            }
+        }
+
+        val targetDesc = primaryIp.ifBlank { hostname.ifBlank { "Sin destino" } }
+        return DnsLatencyResult(
+            profileId = profile.id,
+            profileName = profile.name,
+            targetTested = targetDesc,
+            isReachable = false,
+            latencyMs = null,
+            methodLabel = "Sin respuesta",
+            errorMessage = "Sin respuesta o bloqueado por la red actual"
+        )
+    }
+
+    private fun measureUdpDnsQueryMs(ip: String): Long? {
+        return runCatching {
+            val queryBytes = WifiCalculations.buildMinimalDnsQueryPacket("example.com")
+            val address = InetAddress.getByName(ip)
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 1600
+                val sendPacket = DatagramPacket(queryBytes, queryBytes.size, address, 53)
+                val recvBuf = ByteArray(512)
+                val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
+                val startNs = System.nanoTime()
+                socket.send(sendPacket)
+                socket.receive(recvPacket)
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                if (recvPacket.length >= 12) elapsedMs else null
+            }
+        }.getOrNull()
+    }
+
+    private fun measureTcpConnectMs(hostOrIp: String, port: Int): Long? {
+        return runCatching {
+            Socket().use { socket ->
+                val startNs = System.nanoTime()
+                socket.connect(InetSocketAddress(hostOrIp, port), 1600)
+                ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            }
+        }.getOrNull()
     }
 }
