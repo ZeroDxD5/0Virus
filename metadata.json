@@ -1,0 +1,6 @@
+{
+  "name": "0Virus Android",
+  "description": "Aplicación nativa para Android en Kotlin y Jetpack Compose enfocada en antivirus móvil offline, análisis de enlaces, escaneo de archivos/APKs y diagnóstico del dispositivo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

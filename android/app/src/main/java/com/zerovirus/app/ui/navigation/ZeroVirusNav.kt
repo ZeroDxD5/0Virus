@@ -1,0 +1,210 @@
+package com.zerovirus.app.ui.navigation
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.zerovirus.app.ui.MainViewModel
+import com.zerovirus.app.ui.components.ExportReportSheet
+import com.zerovirus.app.ui.screens.DashboardScreen
+import com.zerovirus.app.ui.screens.DeviceAuditScreen
+import com.zerovirus.app.ui.screens.FileScannerScreen
+import com.zerovirus.app.ui.screens.HistoryScreen
+import com.zerovirus.app.ui.screens.LinkAnalyzerScreen
+import com.zerovirus.app.ui.screens.UpdateScreen
+
+enum class ZeroVirusRoute(val route: String, val label: String, val icon: ImageVector) {
+    Dashboard("dashboard", "Inicio", Icons.Rounded.Shield),
+    Links("links", "Enlaces", Icons.Rounded.Link),
+    Files("files", "Archivos", Icons.Rounded.FolderOpen),
+    Device("device", "Equipo", Icons.Rounded.PhoneAndroid),
+    History("history", "Historial", Icons.Rounded.History),
+    Update("update", "Actualizar", Icons.Rounded.SystemUpdate)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ZeroVirusAppScaffold(
+    viewModel: MainViewModel,
+    incomingLinkEvent: String?
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val linkInput by viewModel.linkInput.collectAsStateWithLifecycle()
+    val linkResult by viewModel.linkResult.collectAsStateWithLifecycle()
+    val lastLinkRecord by viewModel.lastLinkHistoryRecord.collectAsStateWithLifecycle()
+    val fileProgress by viewModel.fileProgress.collectAsStateWithLifecycle()
+    val fileResult by viewModel.fileResult.collectAsStateWithLifecycle()
+    val fileError by viewModel.fileError.collectAsStateWithLifecycle()
+    val lastFileRecord by viewModel.lastFileHistoryRecord.collectAsStateWithLifecycle()
+    val deviceLoading by viewModel.deviceAuditLoading.collectAsStateWithLifecycle()
+    val deviceResult by viewModel.deviceAuditResult.collectAsStateWithLifecycle()
+    val lastAuditRecord by viewModel.lastAuditHistoryRecord.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val exportTarget by viewModel.exportTarget.collectAsStateWithLifecycle()
+
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    LaunchedEffect(incomingLinkEvent) {
+        if (!incomingLinkEvent.isNullOrBlank()) {
+            viewModel.analyzeLink(incomingLinkEvent)
+            navigateTo(ZeroVirusRoute.Links.route)
+        }
+    }
+
+    val bottomItems = listOf(
+        ZeroVirusRoute.Dashboard,
+        ZeroVirusRoute.Links,
+        ZeroVirusRoute.Files,
+        ZeroVirusRoute.Device,
+        ZeroVirusRoute.History
+    )
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "0Virus",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                actions = {
+                    IconButton(onClick = { navigateTo(ZeroVirusRoute.Update.route) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = "Buscar actualizaciones"
+                        )
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                bottomItems.forEach { item ->
+                    NavigationBarItem(
+                        selected = currentRoute == item.route,
+                        onClick = { navigateTo(item.route) },
+                        icon = { Icon(item.icon, contentDescription = item.label) },
+                        label = { Text(item.label, maxLines = 1) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = ZeroVirusRoute.Dashboard.route,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(ZeroVirusRoute.Dashboard.route) {
+                DashboardScreen(
+                    themeMode = themeMode,
+                    onThemeModeChange = viewModel::setThemeMode,
+                    latestAudit = deviceResult,
+                    recentHistory = history,
+                    onNavigateLinks = { navigateTo(ZeroVirusRoute.Links.route) },
+                    onNavigateFiles = { navigateTo(ZeroVirusRoute.Files.route) },
+                    onNavigateDeviceAudit = { navigateTo(ZeroVirusRoute.Device.route) },
+                    onNavigateHistory = { navigateTo(ZeroVirusRoute.History.route) },
+                    onNavigateUpdate = { navigateTo(ZeroVirusRoute.Update.route) },
+                    onExportRecord = viewModel::openExportSheet
+                )
+            }
+            composable(ZeroVirusRoute.Links.route) {
+                LinkAnalyzerScreen(
+                    input = linkInput,
+                    result = linkResult,
+                    lastHistoryRecord = lastLinkRecord,
+                    themeMode = themeMode,
+                    onInputChange = viewModel::updateLinkInput,
+                    onAnalyze = { viewModel.analyzeLink() },
+                    onExportRecord = viewModel::openExportSheet
+                )
+            }
+            composable(ZeroVirusRoute.Files.route) {
+                FileScannerScreen(
+                    progress = fileProgress,
+                    result = fileResult,
+                    errorMessage = fileError,
+                    lastHistoryRecord = lastFileRecord,
+                    themeMode = themeMode,
+                    onPickFile = viewModel::scanFile,
+                    onExportRecord = viewModel::openExportSheet
+                )
+            }
+            composable(ZeroVirusRoute.Device.route) {
+                DeviceAuditScreen(
+                    isLoading = deviceLoading,
+                    result = deviceResult,
+                    lastHistoryRecord = lastAuditRecord,
+                    themeMode = themeMode,
+                    onRunAudit = viewModel::runDeviceAudit,
+                    onExportRecord = viewModel::openExportSheet
+                )
+            }
+            composable(ZeroVirusRoute.History.route) {
+                HistoryScreen(
+                    history = history,
+                    themeMode = themeMode,
+                    onExportRecord = viewModel::openExportSheet,
+                    onDeleteItem = viewModel::deleteHistoryItem,
+                    onClearAll = viewModel::clearHistory
+                )
+            }
+            composable(ZeroVirusRoute.Update.route) {
+                UpdateScreen(
+                    state = updateState,
+                    canInstallPackages = viewModel.canInstallApkUpdates(),
+                    onCheckUpdates = viewModel::checkForUpdates,
+                    onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                    onOpenInstallPermissionSettings = viewModel::openInstallUnknownAppsSettings,
+                    onInstallApk = viewModel::installDownloadedApk
+                )
+            }
+        }
+    }
+
+    exportTarget?.let { record ->
+        ExportReportSheet(
+            record = record,
+            onDismiss = viewModel::closeExportSheet
+        )
+    }
+}

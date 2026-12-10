@@ -1,0 +1,8 @@
+# Copia este archivo como local.properties y configura la ruta de tu Android SDK
+# sdk.dir=/Users/tu-usuario/Library/Android/sdk
+
+# Opcional: sobrescribe aquí la URL o el token de GitHub Releases sin versionar secretos
+APP_VERSION_NAME=1.0.0
+APP_VERSION_CODE=1
+APP_RELEASE_URL=https://api.github.com/repos/tu-usuario/0virus-android/releases/latest
+APP_UPDATE_TOKEN=

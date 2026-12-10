@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">0Virus</string>
+    <string name="share_link_label">Analizar con 0Virus</string>
+    <string name="inspect_link_label">Inspeccionar enlace en 0Virus</string>
+</resources>

@@ -1,0 +1,318 @@
+package com.zerovirus.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.zerovirus.app.ZeroVirusApp
+import com.zerovirus.app.data.local.ScanHistoryEntity
+import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.domain.analyzer.LinkAnalyzer
+import com.zerovirus.app.domain.model.DeviceAuditResult
+import com.zerovirus.app.domain.model.FileScanResult
+import com.zerovirus.app.domain.model.LinkAnalysisResult
+import com.zerovirus.app.domain.model.ScanCategory
+import com.zerovirus.app.updater.ReleaseInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val currentVersion: String, val release: ReleaseInfo) : UpdateUiState
+    data class UpdateAvailable(val release: ReleaseInfo) : UpdateUiState
+    data class Downloading(val release: ReleaseInfo, val bytesDownloaded: Long, val totalBytes: Long) : UpdateUiState
+    data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
+
+data class FileScanProgress(
+    val isScanning: Boolean = false,
+    val bytesRead: Long = 0L,
+    val totalBytes: Long = 0L
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as ZeroVirusApp
+    private val dao = app.database.scanHistoryDao()
+
+    val themeMode: StateFlow<ThemeMode> = app.themePreferences.themeMode
+
+    val history: StateFlow<List<ScanHistoryEntity>> = dao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _linkInput = MutableStateFlow("")
+    val linkInput: StateFlow<String> = _linkInput.asStateFlow()
+
+    private val _linkResult = MutableStateFlow<LinkAnalysisResult?>(null)
+    val linkResult: StateFlow<LinkAnalysisResult?> = _linkResult.asStateFlow()
+
+    private val _lastLinkHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
+    val lastLinkHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastLinkHistoryRecord.asStateFlow()
+
+    private val _fileProgress = MutableStateFlow(FileScanProgress())
+    val fileProgress: StateFlow<FileScanProgress> = _fileProgress.asStateFlow()
+
+    private val _fileResult = MutableStateFlow<FileScanResult?>(null)
+    val fileResult: StateFlow<FileScanResult?> = _fileResult.asStateFlow()
+
+    private val _lastFileHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
+    val lastFileHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastFileHistoryRecord.asStateFlow()
+
+    private val _fileError = MutableStateFlow<String?>(null)
+    val fileError: StateFlow<String?> = _fileError.asStateFlow()
+
+    private val _deviceAuditLoading = MutableStateFlow(false)
+    val deviceAuditLoading: StateFlow<Boolean> = _deviceAuditLoading.asStateFlow()
+
+    private val _deviceAuditResult = MutableStateFlow<DeviceAuditResult?>(null)
+    val deviceAuditResult: StateFlow<DeviceAuditResult?> = _deviceAuditResult.asStateFlow()
+
+    private val _lastAuditHistoryRecord = MutableStateFlow<ScanHistoryEntity?>(null)
+    val lastAuditHistoryRecord: StateFlow<ScanHistoryEntity?> = _lastAuditHistoryRecord.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _exportTarget = MutableStateFlow<ScanHistoryEntity?>(null)
+    val exportTarget: StateFlow<ScanHistoryEntity?> = _exportTarget.asStateFlow()
+
+    fun setThemeMode(mode: ThemeMode) {
+        app.themePreferences.setThemeMode(mode)
+    }
+
+    fun updateLinkInput(value: String) {
+        _linkInput.value = value
+    }
+
+    fun analyzeLink(rawText: String = _linkInput.value) {
+        val cleaned = LinkAnalyzer.extractFirstUrl(rawText)
+        _linkInput.value = cleaned
+        val result = LinkAnalyzer.analyze(rawText)
+        _linkResult.value = result
+
+        val details = buildString {
+            appendLine("URL normalizada: ${result.normalizedUrl}")
+            appendLine("Esquema: ${result.scheme} | Host: ${result.host}")
+            appendLine()
+            result.findings.forEach { finding ->
+                appendLine("• [${finding.severity.label}] ${finding.title}")
+                appendLine("  ${finding.detail}")
+                if (finding.recommendation.isNotBlank()) {
+                    appendLine("  Sugerencia: ${finding.recommendation}")
+                }
+            }
+        }
+
+        val entity = ScanHistoryEntity(
+            category = ScanCategory.LINK.name,
+            title = "Análisis de enlace: ${result.host}",
+            target = result.normalizedUrl.ifBlank { result.rawInput },
+            riskLevel = result.riskLevel.name,
+            riskScore = result.riskScore,
+            summary = result.findings.firstOrNull()?.title ?: result.riskLevel.label,
+            detailsText = details.trim(),
+            timestampMillis = result.analyzedAtMillis
+        )
+
+        viewModelScope.launch {
+            val insertedId = dao.insert(entity)
+            _lastLinkHistoryRecord.value = entity.copy(id = insertedId)
+        }
+    }
+
+    fun scanFile(uri: Uri) {
+        if (_fileProgress.value.isScanning) return
+        _fileError.value = null
+        _fileProgress.value = FileScanProgress(isScanning = true, bytesRead = 0L, totalBytes = 0L)
+
+        viewModelScope.launch {
+            try {
+                val result = app.fileApkScanner.scanUri(uri) { read, total ->
+                    _fileProgress.value = FileScanProgress(
+                        isScanning = true,
+                        bytesRead = read,
+                        totalBytes = total
+                    )
+                }
+                _fileResult.value = result
+
+                val details = buildString {
+                    appendLine("Archivo: ${result.fileName}")
+                    appendLine("Tamaño: ${formatBytes(result.fileSizeBytes)} | Duración: ${result.scanDurationMs} ms")
+                    appendLine("Formato detectado: ${result.detectedFormat}")
+                    appendLine("SHA-256: ${result.sha256}")
+                    if (result.isApk) {
+                        appendLine("Paquete: ${result.packageName ?: "No legible"}")
+                        appendLine("Versión: ${result.versionName ?: "-"} (${result.versionCode ?: 0})")
+                        appendLine("SDK min/target: ${result.minSdk ?: "-"} / ${result.targetSdk ?: "-"}")
+                        result.certificateSha256?.let { appendLine("Certificado APK: $it") }
+                        if (result.sensitivePermissions.isNotEmpty()) {
+                            appendLine("Permisos sensibles (${result.sensitivePermissions.size}):")
+                            result.sensitivePermissions.forEach { perm ->
+                                appendLine("  - ${perm.label} (${perm.permission})")
+                            }
+                        }
+                    }
+                    appendLine()
+                    appendLine("Hallazgos:")
+                    result.findings.forEach { finding ->
+                        appendLine("• [${finding.severity.label}] ${finding.title}")
+                        appendLine("  ${finding.detail}")
+                    }
+                }
+
+                val entity = ScanHistoryEntity(
+                    category = ScanCategory.FILE_APK.name,
+                    title = if (result.isApk) "Escaneo APK: ${result.fileName}" else "Escaneo archivo: ${result.fileName}",
+                    target = "SHA-256: ${result.sha256}",
+                    riskLevel = result.riskLevel.name,
+                    riskScore = result.riskScore,
+                    summary = "${formatBytes(result.fileSizeBytes)} · ${result.findings.firstOrNull()?.title ?: result.riskLevel.label}",
+                    detailsText = details.trim(),
+                    timestampMillis = result.scannedAtMillis
+                )
+                val id = dao.insert(entity)
+                _lastFileHistoryRecord.value = entity.copy(id = id)
+            } catch (e: Exception) {
+                _fileError.value = e.message ?: "Error al escanear el archivo seleccionado."
+            } finally {
+                _fileProgress.value = FileScanProgress(isScanning = false)
+            }
+        }
+    }
+
+    fun runDeviceAudit() {
+        if (_deviceAuditLoading.value) return
+        _deviceAuditLoading.value = true
+        viewModelScope.launch {
+            try {
+                val result = app.deviceAuditor.runAudit()
+                _deviceAuditResult.value = result
+
+                val details = buildString {
+                    appendLine("Equipo: ${result.deviceModel}")
+                    appendLine("Android ${result.androidVersion} (API ${result.apiLevel}) | Parche: ${result.securityPatch}")
+                    appendLine("Puntaje de seguridad: ${result.securityScore}/100")
+                    appendLine("Apps analizadas: ${result.totalAppsScanned} | Apps con alertas: ${result.flaggedAppsCount}")
+                    appendLine()
+                    appendLine("Controles del sistema:")
+                    result.settingChecks.forEach { check ->
+                        appendLine("• ${check.title}: ${check.currentValue} [${check.severity.label}]")
+                    }
+                    if (result.flaggedApps.isNotEmpty()) {
+                        appendLine()
+                        appendLine("Apps con permisos sensibles destacadas:")
+                        result.flaggedApps.take(12).forEach { appAudit ->
+                            val perms = appAudit.sensitivePermissions.joinToString(", ") { it.label }
+                            appendLine("• ${appAudit.appName} (${appAudit.packageName}) — Riesgo ${appAudit.riskScore}/100")
+                            appendLine("  Permisos: $perms")
+                        }
+                    }
+                    appendLine()
+                    appendLine("Pasos recomendados:")
+                    result.recommendedSteps.forEach { step ->
+                        appendLine("- $step")
+                    }
+                }
+
+                val riskScoreInverse = (100 - result.securityScore).coerceIn(0, 100)
+                val entity = ScanHistoryEntity(
+                    category = ScanCategory.DEVICE_AUDIT.name,
+                    title = "Diagnóstico: ${result.deviceModel}",
+                    target = "Puntaje ${result.securityScore}/100 · Android ${result.androidVersion}",
+                    riskLevel = result.riskLevel.name,
+                    riskScore = riskScoreInverse,
+                    summary = "${result.flaggedAppsCount} apps con permisos sensibles · Parche ${result.securityPatch}",
+                    detailsText = details.trim(),
+                    timestampMillis = result.auditedAtMillis
+                )
+                val id = dao.insert(entity)
+                _lastAuditHistoryRecord.value = entity.copy(id = id)
+            } finally {
+                _deviceAuditLoading.value = false
+            }
+        }
+    }
+
+    fun checkForUpdates() {
+        _updateState.value = UpdateUiState.Checking
+        viewModelScope.launch {
+            try {
+                val release = app.appUpdater.checkForUpdate()
+                if (release.isUpdateAvailable) {
+                    _updateState.value = UpdateUiState.UpdateAvailable(release)
+                } else {
+                    _updateState.value = UpdateUiState.UpToDate(
+                        currentVersion = com.zerovirus.app.BuildConfig.VERSION_NAME,
+                        release = release
+                    )
+                }
+            } catch (e: Exception) {
+                _updateState.value = UpdateUiState.Error(
+                    e.message ?: "No se pudo consultar la actualización."
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        _updateState.value = UpdateUiState.Downloading(release, 0L, release.apkSizeBytes)
+        viewModelScope.launch {
+            try {
+                val apkFile = app.appUpdater.downloadApk(
+                    downloadUrl = release.apkDownloadUrl,
+                    expectedSize = release.apkSizeBytes
+                ) { downloaded, total ->
+                    _updateState.value = UpdateUiState.Downloading(release, downloaded, total)
+                }
+                _updateState.value = UpdateUiState.ReadyToInstall(release, apkFile)
+                if (app.appUpdater.canRequestPackageInstalls()) {
+                    app.appUpdater.launchApkInstaller(apkFile)
+                }
+            } catch (e: Exception) {
+                _updateState.value = UpdateUiState.Error(
+                    e.message ?: "Falló la descarga del APK."
+                )
+            }
+        }
+    }
+
+    fun canInstallApkUpdates(): Boolean = app.appUpdater.canRequestPackageInstalls()
+    fun openInstallUnknownAppsSettings() = app.appUpdater.openInstallUnknownAppsSettings()
+    fun installDownloadedApk(file: File) = app.appUpdater.launchApkInstaller(file)
+
+    fun openExportSheet(record: ScanHistoryEntity) {
+        _exportTarget.value = record
+    }
+
+    fun closeExportSheet() {
+        _exportTarget.value = null
+    }
+
+    fun deleteHistoryItem(id: Long) {
+        viewModelScope.launch { dao.deleteById(id) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch { dao.clearAll() }
+    }
+
+    companion object {
+        fun formatBytes(bytes: Long): String {
+            if (bytes < 1024) return "$bytes B"
+            val kb = bytes / 1024.0
+            if (kb < 1024) return "%.1f KB".format(kb)
+            val mb = kb / 1024.0
+            if (mb < 1024) return "%.2f MB".format(mb)
+            val gb = mb / 1024.0
+            return "%.2f GB".format(gb)
+        }
+    }
+}
