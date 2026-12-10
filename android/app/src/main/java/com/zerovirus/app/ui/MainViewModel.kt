@@ -300,6 +300,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 else result.dnsServers.joinToString(", ")
                             }"
                         )
+                        result.channelRecommendation?.let { rec ->
+                            appendLine()
+                            appendLine("Canal recomendado (${rec.band.label}): Canal ${rec.recommendedChannel}")
+                            appendLine("Motivo: ${rec.reason}")
+                        }
+                        if (result.channelCongestion.isNotEmpty()) {
+                            appendLine()
+                            appendLine("Saturación por canal (${result.visibleAps.size} redes visibles):")
+                            result.channelCongestion.forEach { ch ->
+                                val sig = ch.strongestRssiDbm?.let { "$it dBm" } ?: "sin señal"
+                                appendLine("• ${ch.band.label} Canal ${ch.channel}: ${ch.apCount} redes · Tráfico ${ch.trafficLevel.label} ($sig)")
+                            }
+                        }
                         appendLine()
                         appendLine("Auditoría rápida (${result.riskLevel.label} · ${result.riskScore}/100):")
                         result.findings.forEach { finding ->

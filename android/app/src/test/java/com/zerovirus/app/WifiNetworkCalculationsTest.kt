@@ -1,13 +1,17 @@
 package com.zerovirus.app
 
 import com.zerovirus.app.domain.analyzer.WifiCalculations
+import com.zerovirus.app.domain.model.ChannelTrafficLevel
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
+import com.zerovirus.app.domain.model.VisibleWifiAp
 import com.zerovirus.app.domain.model.WifiBand
 import com.zerovirus.app.domain.model.WifiPermissionStatus
 import com.zerovirus.app.domain.model.WifiSecurityType
 import com.zerovirus.app.domain.model.WifiSignalQuality
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -111,5 +115,86 @@ class WifiNetworkCalculationsTest {
             )
         )
         assertEquals(RiskLevel.PRECAUCION, weakMissingPermsEval.riskLevel)
+    }
+
+    @Test
+    fun `analyzes channel saturation and prioritizes clean 1, 6 or 11 channel in 2_4 GHz`() {
+        val aps = listOf(
+            VisibleWifiAp("MiRouter", "00:11:22:33:44:01", 2437, WifiBand.BAND_2_4_GHZ, 6, -45, isCurrentConnection = true),
+            VisibleWifiAp("Vecino1", "00:11:22:33:44:02", 2437, WifiBand.BAND_2_4_GHZ, 6, -55),
+            VisibleWifiAp("Vecino2", "00:11:22:33:44:03", 2437, WifiBand.BAND_2_4_GHZ, 6, -60),
+            VisibleWifiAp("Vecino3", "00:11:22:33:44:04", 2437, WifiBand.BAND_2_4_GHZ, 6, -65),
+            VisibleWifiAp("Vecino4", "00:11:22:33:44:05", 2412, WifiBand.BAND_2_4_GHZ, 1, -58),
+            VisibleWifiAp("Vecino5", "00:11:22:33:44:06", 2412, WifiBand.BAND_2_4_GHZ, 1, -62)
+        )
+
+        val congestion = WifiCalculations.analyzeChannelCongestion(
+            aps = aps,
+            currentBand = WifiBand.BAND_2_4_GHZ,
+            currentChannel = 6
+        )
+        val ch6 = congestion.first { it.channel == 6 }
+        val ch1 = congestion.first { it.channel == 1 }
+        val ch11 = congestion.first { it.channel == 11 }
+
+        assertEquals(4, ch6.apCount)
+        assertEquals(ChannelTrafficLevel.ALTO, ch6.trafficLevel)
+        assertEquals(-45, ch6.strongestRssiDbm)
+        assertTrue(ch6.isCurrentChannel)
+
+        assertEquals(2, ch1.apCount)
+        assertEquals(ChannelTrafficLevel.MODERADO, ch1.trafficLevel)
+
+        assertEquals(0, ch11.apCount)
+        assertEquals(ChannelTrafficLevel.BAJO, ch11.trafficLevel)
+
+        val rec = WifiCalculations.recommendChannel(
+            aps = aps,
+            targetBand = WifiBand.BAND_2_4_GHZ,
+            currentChannel = 6
+        )
+        assertNotNull(rec)
+        assertEquals(11, rec!!.recommendedChannel)
+        assertFalse(rec.isCurrentOptimal)
+        assertTrue(rec.reason.contains("0 redes"))
+    }
+
+    @Test
+    fun `recommends cleaner 5 GHz channel or marks current optimal and resolves router fallback urls`() {
+        val aps5 = listOf(
+            VisibleWifiAp("MiRed5G", "11:22:33:44:55:01", 5180, WifiBand.BAND_5_GHZ, 36, -50, isCurrentConnection = true),
+            VisibleWifiAp("Vecino5G_A", "11:22:33:44:55:02", 5180, WifiBand.BAND_5_GHZ, 36, -62),
+            VisibleWifiAp("Vecino5G_B", "11:22:33:44:55:03", 5180, WifiBand.BAND_5_GHZ, 36, -64)
+        )
+
+        val rec5 = WifiCalculations.recommendChannel(
+            aps = aps5,
+            targetBand = WifiBand.BAND_5_GHZ,
+            currentChannel = 36
+        )
+        assertNotNull(rec5)
+        assertFalse(rec5!!.isCurrentOptimal)
+        assertEquals(40, rec5.recommendedChannel)
+
+        val cleanAps5 = listOf(
+            VisibleWifiAp("MiRed5G", "11:22:33:44:55:01", 5745, WifiBand.BAND_5_GHZ, 149, -50, isCurrentConnection = true)
+        )
+        val optimalRec = WifiCalculations.recommendChannel(
+            aps = cleanAps5,
+            targetBand = WifiBand.BAND_5_GHZ,
+            currentChannel = 149
+        )
+        assertNotNull(optimalRec)
+        assertTrue(optimalRec!!.isCurrentOptimal)
+        assertEquals(149, optimalRec.recommendedChannel)
+
+        assertEquals(
+            listOf("http://192.168.100.1", "http://192.168.0.1", "http://192.168.1.1"),
+            WifiCalculations.resolveRouterUrls("192.168.100.1")
+        )
+        assertEquals(
+            listOf("http://192.168.0.1", "http://192.168.1.1"),
+            WifiCalculations.resolveRouterUrls(null)
+        )
     }
 }

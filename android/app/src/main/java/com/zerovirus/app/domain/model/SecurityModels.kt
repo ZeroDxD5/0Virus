@@ -241,6 +241,57 @@ data class WifiPermissionStatus(
     val canReadFullWifiDetails: Boolean get() = hasAnyLocationPermission && isLocationServiceEnabled
 }
 
+enum class WifiScanStatus {
+    SUCCESS,
+    EMPTY_OR_THROTTLED,
+    MISSING_PERMISSION,
+    LOCATION_DISABLED,
+    WIFI_DISABLED
+}
+
+enum class ChannelTrafficLevel(val label: String, val severity: RiskLevel) {
+    BAJO("Bajo", RiskLevel.SEGURO),
+    MODERADO("Moderado", RiskLevel.PRECAUCION),
+    ALTO("Alto", RiskLevel.PELIGROSO)
+}
+
+enum class WifiBandFilter(val label: String) {
+    BAND_2_4("2.4 GHz"),
+    BAND_5("5 GHz"),
+    ALL("Todas")
+}
+
+data class VisibleWifiAp(
+    val ssid: String?,
+    val bssid: String?,
+    val frequencyMhz: Int,
+    val band: WifiBand,
+    val channel: Int,
+    val rssiDbm: Int,
+    val isCurrentConnection: Boolean = false
+)
+
+data class ChannelCongestionInfo(
+    val band: WifiBand,
+    val channel: Int,
+    val frequencyMhz: Int,
+    val apCount: Int,
+    val overlappingCount: Int,
+    val strongestRssiDbm: Int?,
+    val averageRssiDbm: Int?,
+    val trafficLevel: ChannelTrafficLevel,
+    val isCurrentChannel: Boolean,
+    val interferenceScore: Double
+)
+
+data class ChannelRecommendation(
+    val band: WifiBand,
+    val recommendedChannel: Int,
+    val currentChannel: Int?,
+    val reason: String,
+    val isCurrentOptimal: Boolean
+)
+
 data class WifiNetworkAuditResult(
     val isConnected: Boolean,
     val wifiEnabled: Boolean,
@@ -266,6 +317,10 @@ data class WifiNetworkAuditResult(
     val dnsServers: List<String>,
     val securityType: WifiSecurityType,
     val permissionStatus: WifiPermissionStatus,
+    val wifiScanStatus: WifiScanStatus = WifiScanStatus.EMPTY_OR_THROTTLED,
+    val visibleAps: List<VisibleWifiAp> = emptyList(),
+    val channelCongestion: List<ChannelCongestionInfo> = emptyList(),
+    val channelRecommendation: ChannelRecommendation? = null,
     val riskScore: Int,
     val riskLevel: RiskLevel,
     val findings: List<SecurityFinding>,

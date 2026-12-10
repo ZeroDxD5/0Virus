@@ -12,18 +12,25 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.zerovirus.app.domain.model.ChannelCongestionInfo
+import com.zerovirus.app.domain.model.ChannelRecommendation
+import com.zerovirus.app.domain.model.ChannelTrafficLevel
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.SecurityFinding
+import com.zerovirus.app.domain.model.VisibleWifiAp
 import com.zerovirus.app.domain.model.WifiBand
 import com.zerovirus.app.domain.model.WifiNetworkAuditResult
 import com.zerovirus.app.domain.model.WifiPermissionStatus
+import com.zerovirus.app.domain.model.WifiScanStatus
 import com.zerovirus.app.domain.model.WifiSecurityType
 import com.zerovirus.app.domain.model.WifiSignalQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.Inet6Address
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class WifiAuditEvaluation(
     val riskScore: Int,
@@ -33,6 +40,11 @@ data class WifiAuditEvaluation(
 )
 
 object WifiCalculations {
+
+    private val PRIORITY_24_CHANNELS = listOf(1, 6, 11)
+    private val ALL_24_CHANNELS = (1..13).toList()
+    private val STANDARD_5_CHANNELS = listOf(36, 40, 44, 48, 149, 153, 157, 161, 165)
+    private val STANDARD_6_CHANNELS = listOf(1, 5, 21, 37, 53, 69, 85, 101)
 
     fun frequencyToBand(freqMhz: Int?): WifiBand {
         if (freqMhz == null || freqMhz <= 0) return WifiBand.UNKNOWN
@@ -53,6 +65,15 @@ object WifiCalculations {
             freqMhz == 5935 -> 2
             freqMhz in 5955..7115 && (freqMhz - 5950) % 5 == 0 -> (freqMhz - 5950) / 5
             else -> null
+        }
+    }
+
+    fun channelToFrequencyMhz(band: WifiBand, channel: Int): Int {
+        return when (band) {
+            WifiBand.BAND_2_4_GHZ -> if (channel == 14) 2484 else 2407 + channel * 5
+            WifiBand.BAND_5_GHZ -> 5000 + channel * 5
+            WifiBand.BAND_6_GHZ -> if (channel == 2) 5935 else 5950 + channel * 5
+            WifiBand.UNKNOWN -> 0
         }
     }
 
@@ -89,8 +110,243 @@ object WifiCalculations {
         return trimmed
     }
 
+    fun resolveRouterUrls(gatewayIp: String?): List<String> {
+        val cleaned = gatewayIp?.trim()?.takeIf { it.isNotBlank() }
+        val primary = cleaned?.let { ip ->
+            val host = if (':' in ip) "[$ip]" else ip
+            "http://$host"
+        }
+        return listOfNotNull(primary, "http://192.168.0.1", "http://192.168.1.1").distinct()
+    }
+
+    fun evaluateSingleChannelCongestion(
+        aps: List<VisibleWifiAp>,
+        band: WifiBand,
+        channel: Int,
+        currentBand: WifiBand = WifiBand.UNKNOWN,
+        currentChannel: Int? = null
+    ): ChannelCongestionInfo {
+        val bandAps = aps.filter { it.band == band }
+        val directAps = bandAps.filter { it.channel == channel }
+        val overlappingAps = if (band == WifiBand.BAND_2_4_GHZ) {
+            bandAps.filter { abs(it.channel - channel) <= 4 }
+        } else {
+            directAps
+        }
+
+        val hasCurrentMarker = aps.any { it.isCurrentConnection }
+        val neighborBandAps = if (hasCurrentMarker) bandAps.filter { !it.isCurrentConnection } else bandAps
+        val neighborDirectCount = neighborBandAps.count { it.channel == channel }
+        val neighborOverlappingCount = if (band == WifiBand.BAND_2_4_GHZ) {
+            neighborBandAps.count { abs(it.channel - channel) <= 4 }
+        } else {
+            neighborDirectCount
+        }
+
+        var interferenceScore = 0.0
+        neighborBandAps.forEach { ap ->
+            val diff = abs(ap.channel - channel)
+            val rssiWeight = ((ap.rssiDbm + 100).coerceIn(10, 75)) / 75.0
+            if (band == WifiBand.BAND_2_4_GHZ) {
+                if (diff == 0) {
+                    interferenceScore += 1.0 + rssiWeight * 0.8
+                } else if (diff in 1..4) {
+                    interferenceScore += ((5 - diff) / 5.0) * (0.65 + rssiWeight * 0.5)
+                }
+            } else if (diff == 0) {
+                interferenceScore += 1.0 + rssiWeight * 0.8
+            }
+        }
+
+        val trafficLevel = if (band == WifiBand.BAND_2_4_GHZ) {
+            when {
+                directAps.size >= 4 || neighborOverlappingCount >= 5 || interferenceScore >= 4.5 ->
+                    ChannelTrafficLevel.ALTO
+                directAps.size >= 2 || neighborOverlappingCount >= 2 || interferenceScore >= 1.8 ->
+                    ChannelTrafficLevel.MODERADO
+                else -> ChannelTrafficLevel.BAJO
+            }
+        } else {
+            when {
+                directAps.size >= 4 || interferenceScore >= 4.2 -> ChannelTrafficLevel.ALTO
+                directAps.size >= 2 || interferenceScore >= 1.6 -> ChannelTrafficLevel.MODERADO
+                else -> ChannelTrafficLevel.BAJO
+            }
+        }
+
+        val strongest = directAps.maxOfOrNull { it.rssiDbm }
+        val average = if (directAps.isNotEmpty()) {
+            directAps.map { it.rssiDbm }.average().roundToInt()
+        } else {
+            null
+        }
+
+        return ChannelCongestionInfo(
+            band = band,
+            channel = channel,
+            frequencyMhz = directAps.firstOrNull()?.frequencyMhz ?: channelToFrequencyMhz(band, channel),
+            apCount = directAps.size,
+            overlappingCount = overlappingAps.size,
+            strongestRssiDbm = strongest,
+            averageRssiDbm = average,
+            trafficLevel = trafficLevel,
+            isCurrentChannel = (band == currentBand && channel == currentChannel),
+            interferenceScore = interferenceScore
+        )
+    }
+
+    fun recommendChannel(
+        aps: List<VisibleWifiAp>,
+        targetBand: WifiBand,
+        currentChannel: Int?
+    ): ChannelRecommendation? {
+        if (targetBand == WifiBand.UNKNOWN) return null
+
+        val observedInBand = aps.filter { it.band == targetBand }.map { it.channel }.distinct()
+        val hasCurrentInBand = currentChannel != null && (aps.any {
+            it.isCurrentConnection && it.band == targetBand && it.channel == currentChannel
+        } || observedInBand.isNotEmpty() || targetBand != WifiBand.UNKNOWN)
+
+        val candidates: List<Int> = when (targetBand) {
+            WifiBand.BAND_2_4_GHZ -> {
+                val hasSaturation = aps.count { it.band == WifiBand.BAND_2_4_GHZ } > 0
+                if (hasSaturation) {
+                    // En 2.4 GHz prioriza 1, 6 y 11 para evitar solapamiento entre canales adyacentes
+                    PRIORITY_24_CHANNELS
+                } else {
+                    (PRIORITY_24_CHANNELS + ALL_24_CHANNELS).distinct()
+                }
+            }
+            WifiBand.BAND_5_GHZ -> (STANDARD_5_CHANNELS + observedInBand + listOfNotNull(currentChannel)).distinct()
+            WifiBand.BAND_6_GHZ -> (STANDARD_6_CHANNELS + observedInBand + listOfNotNull(currentChannel)).distinct()
+            WifiBand.UNKNOWN -> emptyList()
+        }
+
+        if (candidates.isEmpty()) return null
+
+        val evaluated = candidates.map { ch ->
+            evaluateSingleChannelCongestion(
+                aps = aps,
+                band = targetBand,
+                channel = ch,
+                currentBand = targetBand,
+                currentChannel = currentChannel
+            )
+        }
+
+        val currentStats = if (hasCurrentInBand && currentChannel != null) {
+            evaluateSingleChannelCongestion(
+                aps = aps,
+                band = targetBand,
+                channel = currentChannel,
+                currentBand = targetBand,
+                currentChannel = currentChannel
+            )
+        } else {
+            null
+        }
+
+        val best = evaluated.minWithOrNull(
+            compareBy<ChannelCongestionInfo> { it.interferenceScore }
+                .thenBy { it.overlappingCount }
+                .thenBy { it.apCount }
+                .thenBy { if (targetBand == WifiBand.BAND_2_4_GHZ && it.channel in PRIORITY_24_CHANNELS) 0 else 1 }
+                .thenBy { if (it.channel == currentChannel) 0 else 1 }
+                .thenBy { it.channel }
+        ) ?: return null
+
+        val isCurrentOptimal = currentChannel != null && (
+            best.channel == currentChannel ||
+                (currentStats != null &&
+                    currentStats.interferenceScore <= best.interferenceScore + 0.05 &&
+                    (targetBand != WifiBand.BAND_2_4_GHZ || currentChannel in PRIORITY_24_CHANNELS))
+            )
+
+        val finalChannel = if (isCurrentOptimal && currentChannel != null) currentChannel else best.channel
+        val finalStats = if (isCurrentOptimal && currentStats != null) currentStats else best
+
+        val hasNeighbors = aps.any { it.band == targetBand && !it.isCurrentConnection }
+        val neighborCountOnFinal = aps.count { it.band == targetBand && !it.isCurrentConnection && it.channel == finalChannel }
+
+        val reason = when {
+            !hasNeighbors && aps.none { it.band == targetBand } ->
+                "0 redes detectadas en ${targetBand.label}; canal limpio recomendado."
+            finalStats.overlappingCount == 0 && neighborCountOnFinal == 0 ->
+                "0 redes detectadas en el canal $finalChannel; libre de interferencias."
+            isCurrentOptimal && currentChannel != null ->
+                "Tu canal actual ($currentChannel) ya ofrece la menor interferencia en ${targetBand.label}."
+            currentChannel != null && currentStats != null -> {
+                val base = "Menor interferencia que el canal actual ($currentChannel): $neighborCountOnFinal ${
+                    if (neighborCountOnFinal == 1) "red vecina" else "redes vecinas"
+                }."
+                if (targetBand == WifiBand.BAND_2_4_GHZ && finalChannel in PRIORITY_24_CHANNELS) {
+                    "$base Priorizado entre 1, 6 y 11 sin solapamiento."
+                } else {
+                    base
+                }
+            }
+            else ->
+                "Canal menos saturado en ${targetBand.label} ($neighborCountOnFinal ${
+                    if (neighborCountOnFinal == 1) "red vecina" else "redes vecinas"
+                })."
+        }
+
+        return ChannelRecommendation(
+            band = targetBand,
+            recommendedChannel = finalChannel,
+            currentChannel = currentChannel,
+            reason = reason,
+            isCurrentOptimal = isCurrentOptimal
+        )
+    }
+
+    fun analyzeChannelCongestion(
+        aps: List<VisibleWifiAp>,
+        currentBand: WifiBand,
+        currentChannel: Int?
+    ): List<ChannelCongestionInfo> {
+        val result = mutableListOf<ChannelCongestionInfo>()
+
+        val has24 = aps.any { it.band == WifiBand.BAND_2_4_GHZ } || currentBand == WifiBand.BAND_2_4_GHZ
+        if (has24) {
+            val occupied24 = aps.filter { it.band == WifiBand.BAND_2_4_GHZ }.map { it.channel }
+            val channels24 = (PRIORITY_24_CHANNELS + occupied24 + listOfNotNull(
+                currentChannel.takeIf { currentBand == WifiBand.BAND_2_4_GHZ }
+            )).distinct().sorted()
+            channels24.forEach { ch ->
+                result += evaluateSingleChannelCongestion(aps, WifiBand.BAND_2_4_GHZ, ch, currentBand, currentChannel)
+            }
+        }
+
+        val has5 = aps.any { it.band == WifiBand.BAND_5_GHZ } || currentBand == WifiBand.BAND_5_GHZ
+        if (has5) {
+            val occupied5 = aps.filter { it.band == WifiBand.BAND_5_GHZ }.map { it.channel }
+            val rec5 = recommendChannel(aps, WifiBand.BAND_5_GHZ, currentChannel.takeIf { currentBand == WifiBand.BAND_5_GHZ })
+            val channels5 = (occupied5 + listOfNotNull(
+                currentChannel.takeIf { currentBand == WifiBand.BAND_5_GHZ },
+                rec5?.recommendedChannel
+            )).distinct().sorted()
+            channels5.forEach { ch ->
+                result += evaluateSingleChannelCongestion(aps, WifiBand.BAND_5_GHZ, ch, currentBand, currentChannel)
+            }
+        }
+
+        val occupied6 = aps.filter { it.band == WifiBand.BAND_6_GHZ }.map { it.channel }
+        if (occupied6.isNotEmpty() || currentBand == WifiBand.BAND_6_GHZ) {
+            val rec6 = recommendChannel(aps, WifiBand.BAND_6_GHZ, currentChannel.takeIf { currentBand == WifiBand.BAND_6_GHZ })
+            val channels6 = (occupied6 + listOfNotNull(
+                currentChannel.takeIf { currentBand == WifiBand.BAND_6_GHZ },
+                rec6?.recommendedChannel
+            )).distinct().sorted()
+            channels6.forEach { ch ->
+                result += evaluateSingleChannelCongestion(aps, WifiBand.BAND_6_GHZ, ch, currentBand, currentChannel)
+            }
+        }
+
+        return result
+    }
+
     fun mapSecurityTypeCode(securityCode: Int): WifiSecurityType {
-        // Valores de android.net.wifi.WifiInfo.SECURITY_TYPE_* (API 31+)
         return when (securityCode) {
             0 -> WifiSecurityType.OPEN
             1 -> WifiSecurityType.WEP
@@ -329,6 +585,7 @@ object WifiCalculations {
 
 class WifiNetworkAuditor(private val context: Context) {
 
+    @Suppress("DEPRECATION")
     suspend fun inspectCurrentNetwork(): WifiNetworkAuditResult = withContext(Dispatchers.IO) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -391,6 +648,19 @@ class WifiNetworkAuditor(private val context: Context) {
             null
         }
 
+        val (scanStatus, visibleAps) = collectVisibleAps(
+            wifiManager = wm,
+            wifiEnabled = wifiEnabled,
+            permissionStatus = permissionStatus,
+            currentSsid = ssid,
+            currentBssid = bssid,
+            currentFreqMhz = frequencyMhz,
+            currentBand = band,
+            currentChannel = channel,
+            currentRssi = rawRssi,
+            isWifiConnected = transportType == NetworkTransportType.WIFI
+        )
+
         val securityType = if (transportType == NetworkTransportType.WIFI) {
             detectWifiSecurityType(wifiInfo, wm, ssid, bssid, permissionStatus)
         } else {
@@ -400,6 +670,25 @@ class WifiNetworkAuditor(private val context: Context) {
         val (localIpv4, localIpv6) = extractLocalIps(linkProperties)
         val gatewayIp = extractGatewayIp(linkProperties)
         val dnsServers = extractDnsServers(linkProperties)
+
+        val effectiveBand = when {
+            band != WifiBand.UNKNOWN -> band
+            visibleAps.any { it.band == WifiBand.BAND_2_4_GHZ } -> WifiBand.BAND_2_4_GHZ
+            visibleAps.any { it.band == WifiBand.BAND_5_GHZ } -> WifiBand.BAND_5_GHZ
+            visibleAps.any { it.band == WifiBand.BAND_6_GHZ } -> WifiBand.BAND_6_GHZ
+            else -> WifiBand.BAND_2_4_GHZ
+        }
+
+        val channelCongestion = WifiCalculations.analyzeChannelCongestion(
+            aps = visibleAps,
+            currentBand = band,
+            currentChannel = channel
+        )
+        val channelRecommendation = WifiCalculations.recommendChannel(
+            aps = visibleAps,
+            targetBand = effectiveBand,
+            currentChannel = channel.takeIf { band == effectiveBand }
+        )
 
         val evaluation = WifiCalculations.evaluateNetworkSecurity(
             isConnected = isConnected,
@@ -440,10 +729,112 @@ class WifiNetworkAuditor(private val context: Context) {
             dnsServers = dnsServers,
             securityType = securityType,
             permissionStatus = permissionStatus,
+            wifiScanStatus = scanStatus,
+            visibleAps = visibleAps,
+            channelCongestion = channelCongestion,
+            channelRecommendation = channelRecommendation,
             riskScore = evaluation.riskScore,
             riskLevel = evaluation.riskLevel,
             findings = evaluation.findings,
             recommendations = evaluation.recommendations
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun collectVisibleAps(
+        wifiManager: WifiManager?,
+        wifiEnabled: Boolean,
+        permissionStatus: WifiPermissionStatus,
+        currentSsid: String?,
+        currentBssid: String?,
+        currentFreqMhz: Int?,
+        currentBand: WifiBand,
+        currentChannel: Int?,
+        currentRssi: Int?,
+        isWifiConnected: Boolean
+    ): Pair<WifiScanStatus, List<VisibleWifiAp>> {
+        if (!wifiEnabled) {
+            return WifiScanStatus.WIFI_DISABLED to emptyList()
+        }
+        if (!permissionStatus.hasAnyLocationPermission) {
+            val currentOnly = buildCurrentApEntry(
+                isWifiConnected, currentSsid, currentBssid, currentFreqMhz, currentBand, currentChannel, currentRssi
+            )
+            return WifiScanStatus.MISSING_PERMISSION to listOfNotNull(currentOnly)
+        }
+        if (!permissionStatus.isLocationServiceEnabled) {
+            val currentOnly = buildCurrentApEntry(
+                isWifiConnected, currentSsid, currentBssid, currentFreqMhz, currentBand, currentChannel, currentRssi
+            )
+            return WifiScanStatus.LOCATION_DISABLED to listOfNotNull(currentOnly)
+        }
+
+        // Mejor esfuerzo para refrescar caché local; Android 9+ aplica límite de frecuencia (throttling)
+        runCatching { wifiManager?.startScan() }
+
+        val rawResults = runCatching { wifiManager?.scanResults.orEmpty() }.getOrDefault(emptyList())
+        val mapped = LinkedHashMap<String, VisibleWifiAp>()
+
+        rawResults.forEach { sr ->
+            val apBand = WifiCalculations.frequencyToBand(sr.frequency)
+            val apChannel = WifiCalculations.frequencyToChannel(sr.frequency)
+            if (apBand != WifiBand.UNKNOWN && apChannel != null) {
+                val cleanApBssid = WifiCalculations.cleanBssid(sr.BSSID)
+                val cleanApSsid = sr.SSID?.takeIf { it.isNotBlank() }
+                val isCurrent = isWifiConnected && (
+                    (!currentBssid.isNullOrBlank() && cleanApBssid.equals(currentBssid, ignoreCase = true)) ||
+                        (!currentSsid.isNullOrBlank() && cleanApSsid == currentSsid && apChannel == currentChannel && apBand == currentBand)
+                    )
+                val key = cleanApBssid?.lowercase() ?: "${apBand.name}:$apChannel:${cleanApSsid ?: sr.hashCode()}"
+                val existing = mapped[key]
+                val candidate = VisibleWifiAp(
+                    ssid = cleanApSsid,
+                    bssid = cleanApBssid,
+                    frequencyMhz = sr.frequency,
+                    band = apBand,
+                    channel = apChannel,
+                    rssiDbm = sr.level,
+                    isCurrentConnection = isCurrent
+                )
+                if (existing == null || candidate.rssiDbm > existing.rssiDbm || candidate.isCurrentConnection) {
+                    mapped[key] = candidate
+                }
+            }
+        }
+
+        if (mapped.values.none { it.isCurrentConnection }) {
+            buildCurrentApEntry(
+                isWifiConnected, currentSsid, currentBssid, currentFreqMhz, currentBand, currentChannel, currentRssi
+            )?.let { currentAp ->
+                val key = currentAp.bssid?.lowercase() ?: "current_${currentAp.band.name}_${currentAp.channel}"
+                mapped[key] = currentAp
+            }
+        }
+
+        val status = if (rawResults.isEmpty()) WifiScanStatus.EMPTY_OR_THROTTLED else WifiScanStatus.SUCCESS
+        return status to mapped.values.toList()
+    }
+
+    private fun buildCurrentApEntry(
+        isWifiConnected: Boolean,
+        ssid: String?,
+        bssid: String?,
+        freqMhz: Int?,
+        band: WifiBand,
+        channel: Int?,
+        rssi: Int?
+    ): VisibleWifiAp? {
+        if (!isWifiConnected || freqMhz == null || channel == null || band == WifiBand.UNKNOWN) {
+            return null
+        }
+        return VisibleWifiAp(
+            ssid = ssid,
+            bssid = bssid,
+            frequencyMhz = freqMhz,
+            band = band,
+            channel = channel,
+            rssiDbm = rssi ?: -65,
+            isCurrentConnection = true
         )
     }
 

@@ -20,14 +20,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.SettingsInputAntenna
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiFind
@@ -36,6 +41,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +50,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +65,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.domain.analyzer.WifiCalculations
+import com.zerovirus.app.domain.model.ChannelCongestionInfo
+import com.zerovirus.app.domain.model.ChannelRecommendation
+import com.zerovirus.app.domain.model.ChannelTrafficLevel
 import com.zerovirus.app.domain.model.NetworkTransportType
 import com.zerovirus.app.domain.model.RiskLevel
+import com.zerovirus.app.domain.model.WifiBand
+import com.zerovirus.app.domain.model.WifiBandFilter
 import com.zerovirus.app.domain.model.WifiNetworkAuditResult
+import com.zerovirus.app.domain.model.WifiScanStatus
 import com.zerovirus.app.domain.model.WifiSignalQuality
 import com.zerovirus.app.ui.components.FindingItemCard
 import com.zerovirus.app.ui.components.RiskStatusBanner
@@ -73,6 +91,16 @@ fun WifiNetworkScreen(
 ) {
     val context = LocalContext.current
 
+    var selectedBandFilter by rememberSaveable(result?.auditedAtMillis) {
+        mutableStateOf(
+            when (result?.band) {
+                WifiBand.BAND_2_4_GHZ -> WifiBandFilter.BAND_2_4
+                WifiBand.BAND_5_GHZ -> WifiBandFilter.BAND_5
+                else -> WifiBandFilter.ALL
+            }
+        )
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -82,6 +110,46 @@ fun WifiNetworkScreen(
     LaunchedEffect(Unit) {
         if (result == null && !isLoading) {
             onRunAudit(false)
+        }
+    }
+
+    val filteredChannels = remember(result, selectedBandFilter) {
+        val all = result?.channelCongestion.orEmpty()
+        when (selectedBandFilter) {
+            WifiBandFilter.BAND_2_4 -> all.filter { it.band == WifiBand.BAND_2_4_GHZ }
+            WifiBandFilter.BAND_5 -> all.filter { it.band == WifiBand.BAND_5_GHZ }
+            WifiBandFilter.ALL -> all
+        }
+    }
+
+    val displayedRecommendation = remember(result, selectedBandFilter) {
+        if (result == null) return@remember null
+        when (selectedBandFilter) {
+            WifiBandFilter.BAND_2_4 -> WifiCalculations.recommendChannel(
+                aps = result.visibleAps,
+                targetBand = WifiBand.BAND_2_4_GHZ,
+                currentChannel = result.channel.takeIf { result.band == WifiBand.BAND_2_4_GHZ }
+            )
+            WifiBandFilter.BAND_5 -> WifiCalculations.recommendChannel(
+                aps = result.visibleAps,
+                targetBand = WifiBand.BAND_5_GHZ,
+                currentChannel = result.channel.takeIf { result.band == WifiBand.BAND_5_GHZ }
+            )
+            WifiBandFilter.ALL -> result.channelRecommendation
+        }
+    }
+
+    val routerUrls = remember(result?.gatewayIp) {
+        WifiCalculations.resolveRouterUrls(result?.gatewayIp)
+    }
+
+    fun openUrlInBrowser(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        val launched = runCatching { context.startActivity(intent) }.isSuccess
+        if (!launched) {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
         }
     }
 
@@ -96,7 +164,7 @@ fun WifiNetworkScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Inspección 100% local de banda, canal, señal, cifrado, puerta de enlace y DNS mediante las APIs del sistema.",
+                text = "Inspección 100% local de banda, canal, saturación por canal, señal, cifrado, puerta de enlace y DNS.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -137,7 +205,7 @@ fun WifiNetworkScreen(
                 ) {
                     Icon(Icons.Rounded.Wifi, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ajustes Wi-Fi")
+                    Text("Ajustes de Wi-Fi")
                 }
             }
         }
@@ -166,13 +234,13 @@ fun WifiNetworkScreen(
                                     tint = cautionAccent
                                 )
                                 Text(
-                                    text = "Permiso de ubicación necesario",
+                                    text = "Permiso de ubicación necesario para escaneo Wi-Fi",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
-                                text = "Android requiere permiso de ubicación para revelar el nombre de la red (SSID), BSSID y detalles locales de escaneo Wi-Fi.",
+                                text = "Android requiere permiso de ubicación para revelar el SSID y escanear las redes vecinas por canal.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -234,7 +302,7 @@ fun WifiNetworkScreen(
                                 )
                             }
                             Text(
-                                text = "Activa la ubicación / GPS del dispositivo para leer SSID, BSSID y tipo de cifrado en esta versión de Android.",
+                                text = "Activa la ubicación / GPS del dispositivo para leer SSID, redes cercanas y saturación por canal en Android.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -247,10 +315,25 @@ fun WifiNetworkScreen(
                             ) {
                                 Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Activar ubicación")
+                                Text("Abrir ajustes de Ubicación")
                             }
                         }
                     }
+                }
+            }
+
+            if (displayedRecommendation != null) {
+                item {
+                    ChannelRecommendationCard(
+                        recommendation = displayedRecommendation,
+                        gatewayIp = result.gatewayIp,
+                        routerUrls = routerUrls,
+                        themeMode = themeMode,
+                        onOpenRouter = { openUrlInBrowser(routerUrls.first()) },
+                        onOpenWifiSettings = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                        }
+                    )
                 }
             }
 
@@ -293,12 +376,129 @@ fun WifiNetworkScreen(
             }
 
             item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tráfico y saturación por canal",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${result.visibleAps.size} APs visibles",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(WifiBandFilter.entries) { filter ->
+                            val countInFilter = when (filter) {
+                                WifiBandFilter.BAND_2_4 -> result.visibleAps.count { it.band == WifiBand.BAND_2_4_GHZ }
+                                WifiBandFilter.BAND_5 -> result.visibleAps.count { it.band == WifiBand.BAND_5_GHZ }
+                                WifiBandFilter.ALL -> result.visibleAps.size
+                            }
+                            FilterChip(
+                                selected = selectedBandFilter == filter,
+                                onClick = { selectedBandFilter = filter },
+                                label = { Text("${filter.label} ($countInFilter)") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (result.wifiScanStatus == WifiScanStatus.EMPTY_OR_THROTTLED) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Android limita la frecuencia de escaneo Wi-Fi en primer plano (máx. 4 cada 2 min). Se muestra tu conexión actual o el caché más reciente del sistema.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (result.wifiScanStatus == WifiScanStatus.WIFI_DISABLED) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "El adaptador Wi-Fi está apagado. Actívalo para medir redes cercanas y saturación por canal.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                                }
+                            ) {
+                                Text("Abrir Ajustes de Wi-Fi")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredChannels.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = "No se detectaron puntos de acceso en la banda '${selectedBandFilter.label}'.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(
+                    filteredChannels,
+                    key = { "${it.band.name}_${it.channel}" }
+                ) { channelInfo ->
+                    ChannelCongestionCard(
+                        info = channelInfo,
+                        isRecommended = displayedRecommendation?.band == channelInfo.band &&
+                            displayedRecommendation.recommendedChannel == channelInfo.channel,
+                        themeMode = themeMode
+                    )
+                }
+            }
+
+            item {
                 WifiSignalAndBandCard(result = result, themeMode = themeMode)
             }
 
             item {
                 NetworkParametersCard(
                     result = result,
+                    routerUrls = routerUrls,
+                    onOpenRouterUrl = { url -> openUrlInBrowser(url) },
                     onOpenWifiSettings = {
                         runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
                     },
@@ -350,6 +550,255 @@ fun WifiNetworkScreen(
 }
 
 @Composable
+private fun ChannelRecommendationCard(
+    recommendation: ChannelRecommendation,
+    gatewayIp: String?,
+    routerUrls: List<String>,
+    themeMode: ThemeMode,
+    onOpenRouter: () -> Unit,
+    onOpenWifiSettings: () -> Unit
+) {
+    val riskColor = if (recommendation.isCurrentOptimal) RiskLevel.SEGURO else RiskLevel.PRECAUCION
+    val (accent, container) = riskColors(riskColor, themeMode)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = accent
+                    )
+                    Column {
+                        Text(
+                            text = "Canal recomendado (${recommendation.band.label})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Canal ${recommendation.recommendedChannel}",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accent
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (recommendation.isCurrentOptimal) "Óptimo" else "Sugerido",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                }
+            }
+
+            Text(
+                text = recommendation.reason,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenRouter,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.SettingsInputAntenna, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Configurar canal en el router",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(onClick = onOpenWifiSettings) {
+                    Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Ajustes de Wi-Fi", maxLines = 1)
+                }
+            }
+
+            val gatewayLabel = gatewayIp?.let { "Puerta de enlace detectada: $it" }
+                ?: "Sin gateway detectado; respaldo: ${routerUrls.joinToString(" o ")}"
+            Text(
+                text = "$gatewayLabel. El cambio de canal se realiza en el panel del router; la app muestra el canal recomendado y el acceso directo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelCongestionCard(
+    info: ChannelCongestionInfo,
+    isRecommended: Boolean,
+    themeMode: ThemeMode
+) {
+    val (accent, container) = riskColors(info.trafficLevel.severity, themeMode)
+    val (recAccent, recContainer) = riskColors(RiskLevel.SEGURO, themeMode)
+
+    val loadProgress = when (info.trafficLevel) {
+        ChannelTrafficLevel.BAJO -> (0.18f + info.apCount * 0.08f).coerceIn(0.12f, 0.36f)
+        ChannelTrafficLevel.MODERADO -> (0.45f + info.apCount * 0.07f).coerceIn(0.45f, 0.72f)
+        ChannelTrafficLevel.ALTO -> (0.78f + info.apCount * 0.04f).coerceIn(0.78f, 1.0f)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CellTower,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Canal ${info.channel} · ${info.band.label}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${info.frequencyMhz} MHz",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (info.isCurrentChannel) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Actual",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (isRecommended) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(recContainer)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Recomendado",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = recAccent
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(container)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Tráfico ${info.trafficLevel.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accent
+                        )
+                    }
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { loadProgress },
+                color = accent,
+                trackColor = accent.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(99.dp))
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val apText = if (info.band == WifiBand.BAND_2_4_GHZ && info.overlappingCount > info.apCount) {
+                    "${info.apCount} directas (${info.overlappingCount} solapadas)"
+                } else {
+                    "${info.apCount} ${if (info.apCount == 1) "red detectada" else "redes detectadas"}"
+                }
+                Text(
+                    text = apText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val rssiSummary = when {
+                    info.strongestRssiDbm != null && info.averageRssiDbm != null && info.apCount > 1 ->
+                        "Máx ${info.strongestRssiDbm} dBm · Prom ${info.averageRssiDbm} dBm"
+                    info.strongestRssiDbm != null ->
+                        "Señal ${info.strongestRssiDbm} dBm"
+                    else -> "Sin APs ocupando el canal"
+                }
+                Text(
+                    text = rssiSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun WifiSignalAndBandCard(
     result: WifiNetworkAuditResult,
     themeMode: ThemeMode
@@ -381,7 +830,7 @@ private fun WifiSignalAndBandCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Canal, banda y señal Wi-Fi",
+                    text = "Canal, banda y señal actual",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -504,6 +953,8 @@ private fun WifiSignalAndBandCard(
 @Composable
 private fun NetworkParametersCard(
     result: WifiNetworkAuditResult,
+    routerUrls: List<String>,
+    onOpenRouterUrl: (String) -> Unit,
     onOpenWifiSettings: () -> Unit,
     onOpenNetworkSettings: () -> Unit
 ) {
@@ -569,6 +1020,14 @@ private fun NetworkParametersCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
+                    onClick = { onOpenRouterUrl(routerUrls.first()) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Router, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Panel router", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
                     onClick = onOpenWifiSettings,
                     modifier = Modifier.weight(1f)
                 ) {
@@ -576,6 +1035,12 @@ private fun NetworkParametersCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Wi-Fi", maxLines = 1)
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedButton(
                     onClick = onOpenNetworkSettings,
                     modifier = Modifier.weight(1f)
@@ -583,6 +1048,16 @@ private fun NetworkParametersCard(
                     Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Red e Internet", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (result.gatewayIp == null && routerUrls.size > 1) {
+                    OutlinedButton(
+                        onClick = { onOpenRouterUrl(routerUrls[1]) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("192.168.1.1", maxLines = 1)
+                    }
                 }
             }
         }
