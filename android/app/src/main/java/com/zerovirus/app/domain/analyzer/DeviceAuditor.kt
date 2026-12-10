@@ -173,8 +173,9 @@ class DeviceAuditor(private val context: Context) {
             val appInfo = pkgInfo.applicationInfo ?: continue
             if (pkgInfo.packageName == context.packageName) continue
 
-            val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            val isSystemPartition = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isUpdatedSystemApp = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+            val isPureSystemApp = isSystemPartition && !isUpdatedSystemApp
 
             val requested = pkgInfo.requestedPermissions.orEmpty()
             val grantFlags = pkgInfo.requestedPermissionsFlags
@@ -197,15 +198,15 @@ class DeviceAuditor(private val context: Context) {
             if (sensitiveMatches.isEmpty()) continue
 
             val installer = getInstallerPackage(pm, pkgInfo.packageName)
-            val isSideloaded = !isSystemApp && (installer == null || installer !in trustedInstallers)
+            val isSideloaded = !isSystemPartition && (installer == null || installer !in trustedInstallers)
 
             val permSet = sensitiveMatches.map { it.permission }.toSet()
-            if (!isSystemApp && "android.permission.REQUEST_INSTALL_PACKAGES" in permSet) {
+            if (!isSystemPartition && "android.permission.REQUEST_INSTALL_PACKAGES" in permSet) {
                 appsWithInstallPerm++
             }
 
-            // En apps de sistema puras solo reportamos si hay una combinación muy agresiva; en apps de usuario auditamos todo
-            if (isSystemApp && sensitiveMatches.size < 4) continue
+            // En apps de sistema puras solo reportamos si hay una combinación muy agresiva; en apps de usuario y preinstaladas actualizadas auditamos todo
+            if (isPureSystemApp && sensitiveMatches.size < 4) continue
 
             var appScore = sensitiveMatches.sumOf { KnownThreatsRepository.weightForPermission(it.permission) }
             val notes = mutableListOf<String>()
@@ -241,7 +242,7 @@ class DeviceAuditor(private val context: Context) {
                     appName = appLabel,
                     packageName = pkgInfo.packageName,
                     versionName = pkgInfo.versionName ?: "1.0",
-                    isSystemApp = isSystemApp,
+                    isSystemApp = isSystemPartition,
                     installerPackage = installer,
                     sensitivePermissions = sensitiveMatches.sortedByDescending { it.severity.weight },
                     riskScore = clampedAppScore,

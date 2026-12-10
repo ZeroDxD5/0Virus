@@ -94,6 +94,84 @@ data class InstalledAppAudit(
     val heuristicNotes: List<String>
 )
 
+enum class AppAuditFilter(val label: String) {
+    ALL("Todas"),
+    HIGH_RISK("Alto riesgo"),
+    MEDIUM_LOW_RISK("Riesgo medio / bajo"),
+    SYSTEM("Sistema / Preinstaladas"),
+    USER("Apps de usuario");
+
+    fun matches(app: InstalledAppAudit): Boolean = when (this) {
+        ALL -> true
+        HIGH_RISK -> app.riskLevel == RiskLevel.PELIGROSO
+        MEDIUM_LOW_RISK -> app.riskLevel == RiskLevel.PRECAUCION || app.riskLevel == RiskLevel.SEGURO
+        SYSTEM -> app.isSystemApp
+        USER -> !app.isSystemApp
+    }
+}
+
+data class InstalledAppGroup(
+    val id: String,
+    val title: String,
+    val severity: RiskLevel,
+    val isSystemGroup: Boolean,
+    val apps: List<InstalledAppAudit>
+)
+
+object AppAuditOrganizer {
+    fun filterApps(apps: List<InstalledAppAudit>, filter: AppAuditFilter): List<InstalledAppAudit> =
+        apps.filter { filter.matches(it) }
+
+    fun countByFilter(apps: List<InstalledAppAudit>): Map<AppAuditFilter, Int> =
+        AppAuditFilter.entries.associateWith { filter -> apps.count { filter.matches(it) } }
+
+    fun groupApps(apps: List<InstalledAppAudit>): List<InstalledAppGroup> {
+        val highUser = apps.filter { it.riskLevel == RiskLevel.PELIGROSO && !it.isSystemApp }
+        val highSystem = apps.filter { it.riskLevel == RiskLevel.PELIGROSO && it.isSystemApp }
+        val medLowUser = apps.filter { it.riskLevel != RiskLevel.PELIGROSO && !it.isSystemApp }
+        val medLowSystem = apps.filter { it.riskLevel != RiskLevel.PELIGROSO && it.isSystemApp }
+
+        return listOfNotNull(
+            highUser.takeIf { it.isNotEmpty() }?.let {
+                InstalledAppGroup(
+                    id = "high_user",
+                    title = "Alto riesgo · Apps de usuario",
+                    severity = RiskLevel.PELIGROSO,
+                    isSystemGroup = false,
+                    apps = it
+                )
+            },
+            highSystem.takeIf { it.isNotEmpty() }?.let {
+                InstalledAppGroup(
+                    id = "high_system",
+                    title = "Alto riesgo · Sistema / Preinstaladas",
+                    severity = RiskLevel.PELIGROSO,
+                    isSystemGroup = true,
+                    apps = it
+                )
+            },
+            medLowUser.takeIf { it.isNotEmpty() }?.let {
+                InstalledAppGroup(
+                    id = "med_low_user",
+                    title = "Riesgo medio / bajo · Apps de usuario",
+                    severity = RiskLevel.PRECAUCION,
+                    isSystemGroup = false,
+                    apps = it
+                )
+            },
+            medLowSystem.takeIf { it.isNotEmpty() }?.let {
+                InstalledAppGroup(
+                    id = "med_low_system",
+                    title = "Riesgo medio / bajo · Sistema / Preinstaladas",
+                    severity = RiskLevel.PRECAUCION,
+                    isSystemGroup = true,
+                    apps = it
+                )
+            }
+        )
+    }
+}
+
 data class DeviceSettingCheck(
     val id: String,
     val title: String,
