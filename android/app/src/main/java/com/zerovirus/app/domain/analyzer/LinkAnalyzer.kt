@@ -1,5 +1,7 @@
 package com.zerovirus.app.domain.analyzer
 
+import com.zerovirus.app.data.local.KnownThreatsRepository
+import com.zerovirus.app.data.local.ThreatSignatureEntity
 import com.zerovirus.app.domain.model.EngineVerdict
 import com.zerovirus.app.domain.model.LinkAnalysisResult
 import com.zerovirus.app.domain.model.RiskLevel
@@ -89,7 +91,10 @@ object LinkAnalyzer {
         return (match?.value ?: trimmed).trimEnd('.', ',', ';', ')', ']', '!', '?')
     }
 
-    fun analyze(rawInput: String): LinkAnalysisResult {
+    fun analyze(
+        rawInput: String,
+        urlSignatures: List<ThreatSignatureEntity> = KnownThreatsRepository.defaultUrlSignatures()
+    ): LinkAnalysisResult {
         val extracted = extractFirstUrl(rawInput)
         val findings = mutableListOf<SecurityFinding>()
         var score = 0
@@ -192,7 +197,10 @@ object LinkAnalyzer {
         }
 
         // 2. Truco de credenciales / @ en autoridad
-        val hasCredentialUserinfo = rawAuthority.contains("@") || parsedUri?.rawUserInfo != null
+        val fallbackAuthority = normalizedForUri.substringAfter("://", "").substringBefore('/').substringBefore('?')
+        val hasCredentialUserinfo = rawAuthority.contains("@") ||
+            parsedUri?.rawUserInfo != null ||
+            fallbackAuthority.contains("@")
         if (hasCredentialUserinfo) {
             score += 45
             findings += SecurityFinding(
@@ -397,6 +405,18 @@ object LinkAnalyzer {
             )
         }
 
+        // 11. Consulta a la base local ampliada de firmas URL en Room
+        val matchedUrlSignature = KnownThreatsRepository.matchUrlPattern(normalizedForUri, urlSignatures)
+        if (matchedUrlSignature != null) {
+            score += 55
+            findings += SecurityFinding(
+                title = "Firma maliciosa local: ${matchedUrlSignature.familyName}",
+                detail = "${matchedUrlSignature.category}. ${matchedUrlSignature.description}",
+                severity = matchedUrlSignature.severityEnum(),
+                recommendation = "Evitá abrir este enlace; coincide con la base local de patrones de riesgo."
+            )
+        }
+
         val clampedScore = score.coerceIn(0, 100)
         val riskLevel = when {
             clampedScore >= 45 || findings.any { it.severity == RiskLevel.PELIGROSO } -> RiskLevel.PELIGROSO
@@ -413,26 +433,29 @@ object LinkAnalyzer {
             )
         }
 
+        val phishingGuardHit = foundTokens.isNotEmpty() || matchedUrlSignature != null
         // Construir los 14 motores especializados independientes ordenados (detectados primero)
         val baseVerdicts = listOf(
             EngineVerdict(
                 engineName = "URL-PhishingGuard",
-                category = "Tokens y señuelos de phishing",
-                isDetected = foundTokens.isNotEmpty(),
+                category = "Tokens y firmas locales de phishing",
+                isDetected = phishingGuardHit,
                 severity = when {
+                    matchedUrlSignature != null -> matchedUrlSignature.severityEnum()
                     foundTokens.size >= 2 -> RiskLevel.PELIGROSO
                     foundTokens.isNotEmpty() -> RiskLevel.PRECAUCION
                     else -> RiskLevel.SEGURO
                 },
-                verdictLabel = if (foundTokens.isNotEmpty()) {
-                    if (foundTokens.size >= 2) "Phishing.Heur.MultiToken" else "Phishing.Heur.SuspiciousTokens"
-                } else {
-                    "Limpio"
+                verdictLabel = when {
+                    matchedUrlSignature != null -> matchedUrlSignature.familyName
+                    foundTokens.size >= 2 -> "Phishing.Heur.MultiToken"
+                    foundTokens.isNotEmpty() -> "Phishing.Heur.SuspiciousTokens"
+                    else -> "Limpio"
                 },
-                detail = if (foundTokens.isNotEmpty()) {
-                    "Detectó palabras típicas de captura de credenciales o urgencia: ${foundTokens.take(5).joinToString(", ")}."
-                } else {
-                    "No se detectaron palabras de ingeniería social en ruta ni parámetros."
+                detail = when {
+                    matchedUrlSignature != null -> "Coincidencia con base local de firmas ('${matchedUrlSignature.pattern}'): ${matchedUrlSignature.description}"
+                    foundTokens.isNotEmpty() -> "Detectó palabras típicas de captura de credenciales o urgencia: ${foundTokens.take(5).joinToString(", ")}."
+                    else -> "No se detectaron palabras de ingeniería social ni patrones en la base local."
                 }
             ),
             EngineVerdict(

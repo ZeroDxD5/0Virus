@@ -470,3 +470,103 @@ fun FindingItemCard(
         }
     }
 }
+
+@Composable
+fun TrustedAllowlistBanner(
+    trustedItem: com.zerovirus.app.data.local.TrustedItemEntity,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (accent, container) = riskColors(RiskLevel.SEGURO, themeMode)
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = container),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Confiable (Lista Blanca)",
+                tint = accent,
+                modifier = Modifier.size(28.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Confiable (Lista Blanca)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+                Text(
+                    text = "${trustedItem.typeEnum().label}: ${trustedItem.value}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (trustedItem.note.isNotBlank()) {
+                    Text(
+                        text = "Nota: ${trustedItem.note}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            androidx.compose.material3.TextButton(onClick = onRemove) {
+                Text("Quitar", color = accent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun AddToAllowlistDialog(
+    title: String,
+    targetValue: String,
+    onDismiss: () -> Unit,
+    onConfirm: (note: String) -> Unit
+) {
+    var note by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Elemento: $targetValue",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Se marcará como Confiable (Lista Blanca) en tu dispositivo para futuras revisiones offline.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Nota opcional") },
+                    placeholder = { Text("Ej: Sitio oficial o herramienta verificada") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.Button(onClick = { onConfirm(note) }) {
+                Text("Confiar y guardar")
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+

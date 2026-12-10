@@ -72,6 +72,10 @@ data class FileScanResult(
     val sensitivePermissions: List<SensitivePermissionMatch> = emptyList(),
     val dexCount: Int = 0,
     val nativeArchs: List<String> = emptyList(),
+    val activitiesCount: Int = 0,
+    val servicesCount: Int = 0,
+    val receiversCount: Int = 0,
+    val signerSubject: String? = null,
     val riskScore: Int,
     val riskLevel: RiskLevel,
     val findings: List<SecurityFinding>,
@@ -347,5 +351,70 @@ data class DnsLatencyResult(
     val methodLabel: String,
     val errorMessage: String? = null
 )
+
+data class GroupedPermissionSection(
+    val title: String,
+    val permissions: List<SensitivePermissionMatch>
+)
+
+object PermissionGrouper {
+    private val systemControlPerms = setOf(
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.BIND_DEVICE_ADMIN"
+    )
+    private val smsCallPerms = setOf(
+        "android.permission.READ_SMS",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CALL_LOG",
+        "android.permission.PROCESS_OUTGOING_CALLS",
+        "android.permission.READ_PHONE_STATE"
+    )
+
+    fun groupPermissions(permissions: List<SensitivePermissionMatch>): List<GroupedPermissionSection> {
+        if (permissions.isEmpty()) return emptyList()
+        val control = permissions.filter { it.permission in systemControlPerms }
+        val smsCall = permissions.filter { it.permission in smsCallPerms }
+        val privacy = permissions.filter { it.permission !in systemControlPerms && it.permission !in smsCallPerms }
+
+        return listOfNotNull(
+            control.takeIf { it.isNotEmpty() }?.let {
+                GroupedPermissionSection(
+                    title = "Control de pantalla, accesibilidad e instalación",
+                    permissions = it
+                )
+            },
+            smsCall.takeIf { it.isNotEmpty() }?.let {
+                GroupedPermissionSection(
+                    title = "Mensajes SMS y llamadas",
+                    permissions = it
+                )
+            },
+            privacy.takeIf { it.isNotEmpty() }?.let {
+                GroupedPermissionSection(
+                    title = "Privacidad, notificaciones y ubicación",
+                    permissions = it
+                )
+            }
+        )
+    }
+}
+
+data class FolderBatchScanState(
+    val isScanning: Boolean = false,
+    val folderName: String = "",
+    val currentFileName: String = "",
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val cleanCount: Int = 0,
+    val suspiciousCount: Int = 0,
+    val highRiskCount: Int = 0,
+    val wasCancelled: Boolean = false,
+    val errorMessage: String? = null,
+    val results: List<FileScanResult> = emptyList()
+)
+
 
 

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,13 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.zerovirus.app.data.local.AllowlistMatcher
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.data.local.TrustedItemEntity
+import com.zerovirus.app.data.local.TrustedItemType
 import com.zerovirus.app.domain.model.EngineFilter
 import com.zerovirus.app.domain.model.LinkAnalysisResult
+import com.zerovirus.app.ui.components.AddToAllowlistDialog
 import com.zerovirus.app.ui.components.EngineFilterBar
 import com.zerovirus.app.ui.components.EngineVerdictCard
 import com.zerovirus.app.ui.components.FindingItemCard
+import com.zerovirus.app.ui.components.TrustedAllowlistBanner
 import com.zerovirus.app.ui.components.VirusTotalSummaryHeader
 
 @Composable
@@ -50,13 +56,23 @@ fun LinkAnalyzerScreen(
     input: String,
     result: LinkAnalysisResult?,
     lastHistoryRecord: ScanHistoryEntity?,
+    trustedItems: List<TrustedItemEntity>,
     themeMode: ThemeMode,
     onInputChange: (String) -> Unit,
     onAnalyze: () -> Unit,
+    onAddToAllowlist: (TrustedItemType, String, String, String) -> Unit,
+    onRemoveFromAllowlist: (String) -> Unit,
+    onNavigateAllowlist: () -> Unit,
     onExportRecord: (ScanHistoryEntity) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
     var selectedFilter by remember(result?.analyzedAtMillis) { mutableStateOf(EngineFilter.ALL) }
+    var showAllowlistDialog by remember { mutableStateOf(false) }
+
+    val trustedMatch = remember(result, trustedItems) {
+        if (result == null) null
+        else AllowlistMatcher.matchLink(result.normalizedUrl, result.host, trustedItems)
+    }
 
     val filteredEngines = remember(result, selectedFilter) {
         val list = result?.engineVerdicts.orEmpty()
@@ -78,7 +94,7 @@ fun LinkAnalyzerScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Pegá un enlace o compartilo directamente desde WhatsApp o el navegador hacia 0Virus para inspeccionarlo con 14 motores locales.",
+                text = "Pegá un enlace o compartilo directamente desde WhatsApp o el navegador hacia 0Virus para inspeccionarlo con 14 motores locales y detectar acortadores, '@' o Punycode.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -145,6 +161,40 @@ fun LinkAnalyzerScreen(
                     subtitle = "Esquema: ${result.scheme.ifBlank { "sin definir" }} · Análisis 100% offline",
                     themeMode = themeMode
                 )
+            }
+
+            if (trustedMatch != null) {
+                item {
+                    TrustedAllowlistBanner(
+                        trustedItem = trustedMatch,
+                        themeMode = themeMode,
+                        onRemove = { onRemoveFromAllowlist(trustedMatch.key) }
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (trustedMatch == null && result.host != "(sin host)") {
+                        FilledTonalButton(
+                            onClick = { showAllowlistDialog = true },
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Confiar / Agregar a lista blanca")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onNavigateAllowlist,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Lista blanca (${trustedItems.size})")
+                    }
+                }
             }
 
             item {
@@ -233,5 +283,18 @@ fun LinkAnalyzerScreen(
                 }
             }
         }
+    }
+
+    if (showAllowlistDialog && result != null) {
+        val target = result.host.takeIf { it.isNotBlank() && it != "(sin host)" } ?: result.normalizedUrl
+        AddToAllowlistDialog(
+            title = "Confiar en este dominio",
+            targetValue = target,
+            onDismiss = { showAllowlistDialog = false },
+            onConfirm = { note ->
+                onAddToAllowlist(TrustedItemType.DOMAIN_URL, target, target, note)
+                showAllowlistDialog = false
+            }
+        )
     }
 }

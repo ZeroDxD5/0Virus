@@ -6,28 +6,104 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.zerovirus.app.data.local.KnownThreatsRepository
+import com.zerovirus.app.data.local.ThreatSignatureDao
+import com.zerovirus.app.data.local.ThreatSignatureType
 import com.zerovirus.app.domain.model.EngineVerdict
 import com.zerovirus.app.domain.model.FileScanResult
 import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.SecurityFinding
 import com.zerovirus.app.domain.model.SensitivePermissionMatch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.coroutineContext
 
-class FileApkScanner(private val context: Context) {
+class FileApkScanner(
+    private val context: Context,
+    private val threatSignatureDao: ThreatSignatureDao? = null
+) {
 
     companion object {
         // Buffer fijo de 64 KB para soportar archivos de cualquier tamaño sin saturar RAM
         private const val STREAM_BUFFER_SIZE = 64 * 1024
         private const val PROGRESS_STEP_BYTES = 512 * 1024L
+        private const val MAX_FOLDER_FILES = 250
+        private const val MAX_FOLDER_DEPTH = 4
+    }
+
+    data class FolderEnumeration(
+        val folderName: String,
+        val fileUris: List<Uri>
+    )
+
+    suspend fun enumerateFolderFiles(treeUri: Uri): FolderEnumeration = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+
+        var folderName = rootDocId.substringAfterLast(':').ifBlank { "Carpeta seleccionada" }
+        runCatching {
+            resolver.query(rootDocUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    if (idx != -1) {
+                        c.getString(idx)?.takeIf { it.isNotBlank() }?.let { folderName = it }
+                    }
+                }
+            }
+        }
+
+        val collected = mutableListOf<Uri>()
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.add(rootDocId to 0)
+
+        while (queue.isNotEmpty() && collected.size < MAX_FOLDER_FILES) {
+            coroutineContext.ensureActive()
+            val (docId, depth) = queue.removeFirst()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            runCatching {
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cursor.moveToNext() && collected.size < MAX_FOLDER_FILES) {
+                        coroutineContext.ensureActive()
+                        if (idIdx == -1) continue
+                        val childId = cursor.getString(idIdx) ?: continue
+                        val mime = if (mimeIdx != -1) cursor.getString(mimeIdx).orEmpty() else ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (depth < MAX_FOLDER_DEPTH) {
+                                queue.add(childId to (depth + 1))
+                            }
+                        } else {
+                            collected += DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        }
+                    }
+                }
+            }
+        }
+
+        FolderEnumeration(folderName = folderName, fileUris = collected)
     }
 
     suspend fun scanUri(
@@ -89,13 +165,18 @@ class FileApkScanner(private val context: Context) {
         val findings = mutableListOf<SecurityFinding>()
         var score = 0
 
-        // 1. Verificar firma SHA-256 en base local offline
-        val threatMatch = KnownThreatsRepository.findThreatBySha256(sha256)
-        if (threatMatch != null) {
+        // 1. Verificar firma SHA-256 en base local offline (Room + repositorio precargado)
+        val roomShaMatch = runCatching { threatSignatureDao?.findBySha256(sha256.lowercase()) }.getOrNull()
+        val staticShaMatch = KnownThreatsRepository.findThreatBySha256(sha256)
+        val threatFamily = roomShaMatch?.familyName ?: staticShaMatch?.familyName
+        val threatDesc = roomShaMatch?.let { "${it.category}. ${it.description}" }
+            ?: staticShaMatch?.let { "${it.category}. ${it.description}" }
+
+        if (threatFamily != null) {
             score += 90
             findings += SecurityFinding(
-                title = "Amenaza conocida detectada: ${threatMatch.familyName}",
-                detail = "${threatMatch.category}. ${threatMatch.description}",
+                title = "Amenaza conocida detectada: $threatFamily",
+                detail = threatDesc.orEmpty(),
                 severity = RiskLevel.PELIGROSO,
                 recommendation = "Eliminá este archivo de inmediato y no lo ejecutes ni lo instales."
             )
@@ -144,12 +225,17 @@ class FileApkScanner(private val context: Context) {
         var minSdk: Int? = null
         var targetSdk: Int? = null
         var certificateSha256: String? = null
+        var signerSubject: String? = null
+        var activitiesCount = 0
+        var servicesCount = 0
+        var receiversCount = 0
         var apkDebuggable = false
         var apkManifestUnparsed = false
         var hasDropperCombo = false
+        var matchedPackageThreat: String? = null
         val sensitiveMatches = mutableListOf<SensitivePermissionMatch>()
 
-        // 4. Si es APK, inspeccionar metadatos, firma y permisos mediante copia temporal por bloques
+        // 4. Si es APK, inspeccionar metadatos, firma, componentes y permisos mediante copia temporal por bloques
         if (isApk) {
             val apkDetails = inspectApkWithStreamingTempFile(uri, actualSize)
             if (apkDetails != null) {
@@ -159,8 +245,27 @@ class FileApkScanner(private val context: Context) {
                 minSdk = apkDetails.minSdk
                 targetSdk = apkDetails.targetSdk
                 certificateSha256 = apkDetails.certificateSha256
+                signerSubject = apkDetails.signerSubject
+                activitiesCount = apkDetails.activitiesCount
+                servicesCount = apkDetails.servicesCount
+                receiversCount = apkDetails.receiversCount
                 apkDebuggable = apkDetails.isDebuggable
                 sensitiveMatches.addAll(apkDetails.sensitivePermissions)
+
+                val pkgSigs = runCatching {
+                    threatSignatureDao?.getByType(ThreatSignatureType.PACKAGE_NAME.name)
+                }.getOrNull().orEmpty().ifEmpty { KnownThreatsRepository.defaultPackageSignatures() }
+                val pkgMatch = KnownThreatsRepository.matchPackageSignature(packageName, pkgSigs)
+                if (pkgMatch != null) {
+                    matchedPackageThreat = pkgMatch.familyName
+                    score += 85
+                    findings += SecurityFinding(
+                        title = "Paquete APK en base de firmas (${pkgMatch.familyName})",
+                        detail = "${pkgMatch.category}: ${pkgMatch.description}",
+                        severity = pkgMatch.severityEnum(),
+                        recommendation = "No instales este paquete; coincide con un nombre de paquete riesgoso conocido."
+                    )
+                }
 
                 val permSet = apkDetails.sensitivePermissions.map { it.permission }.toSet()
                 val hasAcc = "android.permission.BIND_ACCESSIBILITY_SERVICE" in permSet
@@ -210,11 +315,12 @@ class FileApkScanner(private val context: Context) {
             )
         }
 
+        val combinedThreatLabel = threatFamily ?: matchedPackageThreat
         val engineVerdicts = buildFileEngineVerdicts(
             actualSize = actualSize,
             detectedFormat = detectedFormat,
             isApk = isApk,
-            threatMatch = threatMatch?.familyName,
+            threatMatch = combinedThreatLabel,
             extensionSpoofed = extensionSpoofPenalty != null,
             apkDebuggable = apkDebuggable,
             apkManifestUnparsed = apkManifestUnparsed,
@@ -244,6 +350,10 @@ class FileApkScanner(private val context: Context) {
             sensitivePermissions = sensitiveMatches,
             dexCount = dexCount,
             nativeArchs = nativeArchs.sorted(),
+            activitiesCount = activitiesCount,
+            servicesCount = servicesCount,
+            receiversCount = receiversCount,
+            signerSubject = signerSubject,
             riskScore = finalScore,
             riskLevel = riskLevel,
             findings = findings,
@@ -528,6 +638,10 @@ class FileApkScanner(private val context: Context) {
         val minSdk: Int?,
         val targetSdk: Int?,
         val certificateSha256: String?,
+        val signerSubject: String?,
+        val activitiesCount: Int,
+        val servicesCount: Int,
+        val receiversCount: Int,
         val isDebuggable: Boolean,
         val sensitivePermissions: List<SensitivePermissionMatch>,
         val totalPermissionsCount: Int
@@ -556,6 +670,9 @@ class FileApkScanner(private val context: Context) {
 
             val pm = context.packageManager
             val flags = PackageManager.GET_PERMISSIONS or
+                PackageManager.GET_ACTIVITIES or
+                PackageManager.GET_SERVICES or
+                PackageManager.GET_RECEIVERS or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     PackageManager.GET_SIGNING_CERTIFICATES
                 } else {
@@ -582,7 +699,7 @@ class FileApkScanner(private val context: Context) {
                 .distinctBy { it.permission }
                 .sortedByDescending { it.severity.weight }
 
-            val certHash = extractSigningCertSha256(pkgInfo)
+            val (certHash, certSubject) = extractSigningCertInfo(pkgInfo)
             val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pkgInfo.longVersionCode
             } else {
@@ -597,6 +714,10 @@ class FileApkScanner(private val context: Context) {
                 minSdk = appInfo?.minSdkVersion,
                 targetSdk = appInfo?.targetSdkVersion,
                 certificateSha256 = certHash,
+                signerSubject = certSubject,
+                activitiesCount = pkgInfo.activities?.size ?: 0,
+                servicesCount = pkgInfo.services?.size ?: 0,
+                receiversCount = pkgInfo.receivers?.size ?: 0,
                 isDebuggable = isDebuggable,
                 sensitivePermissions = sensitive,
                 totalPermissionsCount = requested.size
@@ -682,7 +803,7 @@ class FileApkScanner(private val context: Context) {
         return score
     }
 
-    private fun extractSigningCertSha256(pkgInfo: PackageInfo): String? {
+    private fun extractSigningCertInfo(pkgInfo: PackageInfo): Pair<String?, String?> {
         return runCatching {
             val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pkgInfo.signingInfo?.apkContentsSigners
@@ -690,11 +811,17 @@ class FileApkScanner(private val context: Context) {
                 @Suppress("DEPRECATION")
                 pkgInfo.signatures
             }
-            val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
-            MessageDigest.getInstance("SHA-256")
+            val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null to null
+            val sha = MessageDigest.getInstance("SHA-256")
                 .digest(certBytes)
                 .joinToString(":") { "%02X".format(it) }
-        }.getOrNull()
+            val subject = runCatching {
+                val cf = CertificateFactory.getInstance("X.509")
+                val x509 = cf.generateCertificate(ByteArrayInputStream(certBytes)) as? X509Certificate
+                x509?.subjectX500Principal?.name
+            }.getOrNull()
+            sha to subject
+        }.getOrDefault(null to null)
     }
 
     private fun detectMagicFormat(header: ByteArray, length: Int): String {

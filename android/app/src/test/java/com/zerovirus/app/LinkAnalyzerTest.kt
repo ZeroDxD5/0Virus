@@ -62,4 +62,44 @@ class LinkAnalyzerTest {
         assertEquals(RiskLevel.PRECAUCION, result.riskLevel)
         assertTrue(result.engineVerdicts.any { it.engineName == "Domain-EntropyCheck" && it.isDetected })
     }
+
+    @Test
+    fun `detects common url shorteners as suspicious`() {
+        val shorteners = listOf(
+            "https://bit.ly/3xYzAbc",
+            "https://tinyurl.com/yc2x9a",
+            "https://t.co/abc123",
+            "https://goo.gl/maps123",
+            "https://ow.ly/xyz99",
+            "https://is.gd/test12",
+            "https://cutt.ly/promo9"
+        )
+        shorteners.forEach { url ->
+            val result = LinkAnalyzer.analyze(url)
+            assertTrue("Expected non-safe for $url", result.riskLevel != RiskLevel.SEGURO)
+            assertTrue(
+                "Expected Redirect-ShortenerScan detection for $url",
+                result.engineVerdicts.any { it.engineName == "Redirect-ShortenerScan" && it.isDetected }
+            )
+        }
+    }
+
+    @Test
+    fun `detects at-sign userinfo obfuscation and punycode`() {
+        val atResult = LinkAnalyzer.analyze("https://google.com@sitio-malicioso.xyz/login")
+        assertEquals(RiskLevel.PELIGROSO, atResult.riskLevel)
+        assertTrue(atResult.engineVerdicts.any { it.engineName == "Credential-UrlUserinfo" && it.isDetected })
+
+        val punyResult = LinkAnalyzer.analyze("https://xn--mercadpago-l9a.com/verificacion")
+        assertEquals(RiskLevel.PELIGROSO, punyResult.riskLevel)
+        assertTrue(punyResult.engineVerdicts.any { it.engineName == "Punycode-Homograph" && it.isDetected })
+    }
+
+    @Test
+    fun `detects url matching local Room threat signature database`() {
+        val result = LinkAnalyzer.analyze("https://wallet-seed-restore.ejemplo-seguro.com/claim")
+        assertEquals(RiskLevel.PELIGROSO, result.riskLevel)
+        assertTrue(result.engineVerdicts.any { it.engineName == "URL-PhishingGuard" && it.isDetected })
+    }
 }
+

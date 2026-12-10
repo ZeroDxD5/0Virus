@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.zerovirus.app.data.local.KnownThreatsRepository
+import com.zerovirus.app.data.local.ThreatSignatureDao
+import com.zerovirus.app.data.local.ThreatSignatureType
 import com.zerovirus.app.domain.model.DeviceAuditResult
 import com.zerovirus.app.domain.model.DeviceSettingCheck
 import com.zerovirus.app.domain.model.InstalledAppAudit
@@ -17,7 +19,10 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
-class DeviceAuditor(private val context: Context) {
+class DeviceAuditor(
+    private val context: Context,
+    private val threatSignatureDao: ThreatSignatureDao? = null
+) {
 
     private val trustedInstallers = setOf(
         "com.android.vending", // Google Play Store
@@ -166,6 +171,9 @@ class DeviceAuditor(private val context: Context) {
         // 7. Auditar aplicaciones instaladas y permisos sensibles
         val pm = context.packageManager
         val installedPackages = getInstalledPackagesCompat(pm)
+        val packageSignatures = runCatching {
+            threatSignatureDao?.getByType(ThreatSignatureType.PACKAGE_NAME.name)
+        }.getOrNull().orEmpty().ifEmpty { KnownThreatsRepository.defaultPackageSignatures() }
         val auditedApps = mutableListOf<InstalledAppAudit>()
         var appsWithInstallPerm = 0
 
@@ -195,7 +203,9 @@ class DeviceAuditor(private val context: Context) {
                 if (isGranted || isSpecialManifestPerm) match else null
             }.distinctBy { it.permission }
 
-            if (sensitiveMatches.isEmpty()) continue
+            val matchedPkgSignature = KnownThreatsRepository.matchPackageSignature(pkgInfo.packageName, packageSignatures)
+
+            if (sensitiveMatches.isEmpty() && matchedPkgSignature == null) continue
 
             val installer = getInstallerPackage(pm, pkgInfo.packageName)
             val isSideloaded = !isSystemPartition && (installer == null || installer !in trustedInstallers)
@@ -205,11 +215,16 @@ class DeviceAuditor(private val context: Context) {
                 appsWithInstallPerm++
             }
 
-            // En apps de sistema puras solo reportamos si hay una combinación muy agresiva; en apps de usuario y preinstaladas actualizadas auditamos todo
-            if (isPureSystemApp && sensitiveMatches.size < 4) continue
+            // En apps de sistema puras solo reportamos si hay una combinación muy agresiva o firma de paquete riesgoso
+            if (isPureSystemApp && sensitiveMatches.size < 4 && matchedPkgSignature == null) continue
 
             var appScore = sensitiveMatches.sumOf { KnownThreatsRepository.weightForPermission(it.permission) }
             val notes = mutableListOf<String>()
+
+            if (matchedPkgSignature != null) {
+                appScore = maxOf(appScore, 85)
+                notes += "Firma local de paquete riesgoso (${matchedPkgSignature.familyName}): ${matchedPkgSignature.description}"
+            }
 
             if (isSideloaded) {
                 appScore += 18
@@ -235,7 +250,7 @@ class DeviceAuditor(private val context: Context) {
                 else -> RiskLevel.SEGURO
             }
 
-            if (appRisk != RiskLevel.SEGURO || isSideloaded) {
+            if (appRisk != RiskLevel.SEGURO || isSideloaded || matchedPkgSignature != null) {
                 val appLabel = runCatching { pm.getApplicationLabel(appInfo).toString() }
                     .getOrDefault(pkgInfo.packageName)
                 auditedApps += InstalledAppAudit(

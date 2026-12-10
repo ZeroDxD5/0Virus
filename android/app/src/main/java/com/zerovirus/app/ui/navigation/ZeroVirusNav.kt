@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,6 +34,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.zerovirus.app.ui.MainViewModel
 import com.zerovirus.app.ui.components.ExportReportSheet
+import com.zerovirus.app.ui.screens.AllowlistScreen
 import com.zerovirus.app.ui.screens.DashboardScreen
 import com.zerovirus.app.ui.screens.DeviceAuditScreen
 import com.zerovirus.app.ui.screens.FileScannerScreen
@@ -48,6 +50,7 @@ enum class ZeroVirusRoute(val route: String, val label: String, val icon: ImageV
     Device("device", "Equipo", Icons.Rounded.PhoneAndroid),
     WifiNetwork("wifi", "Wi-Fi", Icons.Rounded.Wifi),
     History("history", "Historial", Icons.Rounded.History),
+    Allowlist("allowlist", "Lista Blanca", Icons.Rounded.VerifiedUser),
     Update("update", "Actualizar", Icons.Rounded.SystemUpdate)
 }
 
@@ -63,12 +66,15 @@ fun ZeroVirusAppScaffold(
 
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val trustedItems by viewModel.trustedItems.collectAsStateWithLifecycle()
+    val threatSignatureCount by viewModel.threatSignatureCount.collectAsStateWithLifecycle()
     val linkInput by viewModel.linkInput.collectAsStateWithLifecycle()
     val linkResult by viewModel.linkResult.collectAsStateWithLifecycle()
     val lastLinkRecord by viewModel.lastLinkHistoryRecord.collectAsStateWithLifecycle()
     val fileProgress by viewModel.fileProgress.collectAsStateWithLifecycle()
     val fileResult by viewModel.fileResult.collectAsStateWithLifecycle()
     val fileError by viewModel.fileError.collectAsStateWithLifecycle()
+    val folderScanState by viewModel.folderScanState.collectAsStateWithLifecycle()
     val lastFileRecord by viewModel.lastFileHistoryRecord.collectAsStateWithLifecycle()
     val deviceLoading by viewModel.deviceAuditLoading.collectAsStateWithLifecycle()
     val deviceResult by viewModel.deviceAuditResult.collectAsStateWithLifecycle()
@@ -118,6 +124,12 @@ fun ZeroVirusAppScaffold(
                     )
                 },
                 actions = {
+                    IconButton(onClick = { navigateTo(ZeroVirusRoute.Allowlist.route) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = "Lista blanca y firmas locales"
+                        )
+                    }
                     IconButton(onClick = { navigateTo(ZeroVirusRoute.Update.route) }) {
                         Icon(
                             imageVector = Icons.Rounded.SystemUpdate,
@@ -159,11 +171,14 @@ fun ZeroVirusAppScaffold(
                     onThemeModeChange = viewModel::setThemeMode,
                     latestAudit = deviceResult,
                     recentHistory = history,
+                    trustedCount = trustedItems.size,
+                    threatSignatureCount = threatSignatureCount,
                     onNavigateLinks = { navigateTo(ZeroVirusRoute.Links.route) },
                     onNavigateFiles = { navigateTo(ZeroVirusRoute.Files.route) },
                     onNavigateDeviceAudit = { navigateTo(ZeroVirusRoute.Device.route) },
                     onNavigateWifi = { navigateTo(ZeroVirusRoute.WifiNetwork.route) },
                     onNavigateHistory = { navigateTo(ZeroVirusRoute.History.route) },
+                    onNavigateAllowlist = { navigateTo(ZeroVirusRoute.Allowlist.route) },
                     onNavigateUpdate = { navigateTo(ZeroVirusRoute.Update.route) },
                     onExportRecord = viewModel::openExportSheet
                 )
@@ -173,9 +188,13 @@ fun ZeroVirusAppScaffold(
                     input = linkInput,
                     result = linkResult,
                     lastHistoryRecord = lastLinkRecord,
+                    trustedItems = trustedItems,
                     themeMode = themeMode,
                     onInputChange = viewModel::updateLinkInput,
                     onAnalyze = { viewModel.analyzeLink() },
+                    onAddToAllowlist = viewModel::addToAllowlist,
+                    onRemoveFromAllowlist = viewModel::removeFromAllowlist,
+                    onNavigateAllowlist = { navigateTo(ZeroVirusRoute.Allowlist.route) },
                     onExportRecord = viewModel::openExportSheet
                 )
             }
@@ -184,9 +203,17 @@ fun ZeroVirusAppScaffold(
                     progress = fileProgress,
                     result = fileResult,
                     errorMessage = fileError,
+                    folderScanState = folderScanState,
                     lastHistoryRecord = lastFileRecord,
+                    trustedItems = trustedItems,
                     themeMode = themeMode,
                     onPickFile = viewModel::scanFile,
+                    onPickFolder = viewModel::scanFolder,
+                    onCancelFolderScan = viewModel::cancelFolderScan,
+                    onInspectBatchFile = viewModel::inspectBatchFileResult,
+                    onAddToAllowlist = viewModel::addToAllowlist,
+                    onRemoveFromAllowlist = viewModel::removeFromAllowlist,
+                    onNavigateAllowlist = { navigateTo(ZeroVirusRoute.Allowlist.route) },
                     onExportRecord = viewModel::openExportSheet
                 )
             }
@@ -195,8 +222,12 @@ fun ZeroVirusAppScaffold(
                     isLoading = deviceLoading,
                     result = deviceResult,
                     lastHistoryRecord = lastAuditRecord,
+                    trustedItems = trustedItems,
                     themeMode = themeMode,
                     onRunAudit = viewModel::runDeviceAudit,
+                    onAddToAllowlist = viewModel::addToAllowlist,
+                    onRemoveFromAllowlist = viewModel::removeFromAllowlist,
+                    onNavigateAllowlist = { navigateTo(ZeroVirusRoute.Allowlist.route) },
                     onExportRecord = viewModel::openExportSheet
                 )
             }
@@ -224,6 +255,16 @@ fun ZeroVirusAppScaffold(
                     onExportRecord = viewModel::openExportSheet,
                     onDeleteItem = viewModel::deleteHistoryItem,
                     onClearAll = viewModel::clearHistory
+                )
+            }
+            composable(ZeroVirusRoute.Allowlist.route) {
+                AllowlistScreen(
+                    trustedItems = trustedItems,
+                    threatSignatureCount = threatSignatureCount,
+                    themeMode = themeMode,
+                    onAddItem = viewModel::addToAllowlist,
+                    onRemoveItem = viewModel::removeFromAllowlist,
+                    onClearAll = viewModel::clearAllowlist
                 )
             }
             composable(ZeroVirusRoute.Update.route) {

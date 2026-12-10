@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,11 +57,14 @@ fun DashboardScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     latestAudit: DeviceAuditResult?,
     recentHistory: List<ScanHistoryEntity>,
+    trustedCount: Int,
+    threatSignatureCount: Int,
     onNavigateLinks: () -> Unit,
     onNavigateFiles: () -> Unit,
     onNavigateDeviceAudit: () -> Unit,
     onNavigateWifi: () -> Unit,
     onNavigateHistory: () -> Unit,
+    onNavigateAllowlist: () -> Unit,
     onNavigateUpdate: () -> Unit,
     onExportRecord: (ScanHistoryEntity) -> Unit
 ) {
@@ -195,6 +199,16 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        item {
+            ActionModuleCard(
+                title = "Lista Blanca y Firmas Locales",
+                subtitle = "$trustedCount confiables guardados · $threatSignatureCount firmas de amenaza offline en Room",
+                icon = Icons.Rounded.VerifiedUser,
+                onClick = onNavigateAllowlist,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         item {

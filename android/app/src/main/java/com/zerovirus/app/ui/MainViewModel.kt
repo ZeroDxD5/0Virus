@@ -5,8 +5,13 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zerovirus.app.ZeroVirusApp
+import com.zerovirus.app.data.local.AllowlistMatcher
+import com.zerovirus.app.data.local.KnownThreatsRepository
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.data.local.ThreatSignatureType
+import com.zerovirus.app.data.local.TrustedItemEntity
+import com.zerovirus.app.data.local.TrustedItemType
 import com.zerovirus.app.data.local.WifiNetworkEntity
 import com.zerovirus.app.domain.analyzer.LinkAnalyzer
 import com.zerovirus.app.domain.analyzer.WifiCalculations
@@ -14,16 +19,22 @@ import com.zerovirus.app.domain.model.DeviceAuditResult
 import com.zerovirus.app.domain.model.DnsLatencyResult
 import com.zerovirus.app.domain.model.DnsProfile
 import com.zerovirus.app.domain.model.FileScanResult
+import com.zerovirus.app.domain.model.FolderBatchScanState
 import com.zerovirus.app.domain.model.LinkAnalysisResult
 import com.zerovirus.app.domain.model.NetworkTransportType
+import com.zerovirus.app.domain.model.RiskLevel
 import com.zerovirus.app.domain.model.ScanCategory
 import com.zerovirus.app.domain.model.WifiNetworkAuditResult
 import com.zerovirus.app.updater.ReleaseInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -48,7 +59,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZeroVirusApp
     private val dao = app.database.scanHistoryDao()
     private val wifiDao = app.database.wifiNetworkDao()
+    private val trustedDao = app.database.trustedItemDao()
+    private val signatureDao = app.database.threatSignatureDao()
     private var lastAutoRecordedSsid: String? = null
+    private var folderScanJob: Job? = null
 
     val themeMode: StateFlow<ThemeMode> = app.themePreferences.themeMode
 
@@ -57,6 +71,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val savedWifiNetworks: StateFlow<List<WifiNetworkEntity>> = wifiDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val trustedItems: StateFlow<List<TrustedItemEntity>> = trustedDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val threatSignatureCount: StateFlow<Int> = signatureDao.observeCount()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            KnownThreatsRepository.defaultThreatSignatureEntities().size
+        )
 
     private val _linkInput = MutableStateFlow("")
     val linkInput: StateFlow<String> = _linkInput.asStateFlow()
@@ -78,6 +102,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _fileError = MutableStateFlow<String?>(null)
     val fileError: StateFlow<String?> = _fileError.asStateFlow()
+
+    private val _folderScanState = MutableStateFlow(FolderBatchScanState())
+    val folderScanState: StateFlow<FolderBatchScanState> = _folderScanState.asStateFlow()
 
     private val _deviceAuditLoading = MutableStateFlow(false)
     val deviceAuditLoading: StateFlow<Boolean> = _deviceAuditLoading.asStateFlow()
@@ -109,6 +136,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _exportTarget = MutableStateFlow<ScanHistoryEntity?>(null)
     val exportTarget: StateFlow<ScanHistoryEntity?> = _exportTarget.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            runCatching {
+                signatureDao.insertAll(KnownThreatsRepository.defaultThreatSignatureEntities())
+            }
+        }
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         app.themePreferences.setThemeMode(mode)
     }
@@ -120,42 +155,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun analyzeLink(rawText: String = _linkInput.value) {
         val cleaned = LinkAnalyzer.extractFirstUrl(rawText)
         _linkInput.value = cleaned
-        val result = LinkAnalyzer.analyze(rawText)
-        _linkResult.value = result
-
-        val details = buildString {
-            appendLine("URL normalizada: ${result.normalizedUrl}")
-            appendLine("Esquema: ${result.scheme} | Host: ${result.host}")
-            appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
-            appendLine()
-            appendLine("Desglose de motores locales:")
-            result.engineVerdicts.forEach { verdict ->
-                val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
-                appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
-            }
-            appendLine()
-            appendLine("Resumen de hallazgos:")
-            result.findings.forEach { finding ->
-                appendLine("• [${finding.severity.label}] ${finding.title}")
-                appendLine("  ${finding.detail}")
-                if (finding.recommendation.isNotBlank()) {
-                    appendLine("  Sugerencia: ${finding.recommendation}")
-                }
-            }
-        }
-
-        val entity = ScanHistoryEntity(
-            category = ScanCategory.LINK.name,
-            title = "Análisis de enlace: ${result.host}",
-            target = result.normalizedUrl.ifBlank { result.rawInput },
-            riskLevel = result.riskLevel.name,
-            riskScore = result.riskScore,
-            summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${result.findings.firstOrNull()?.title ?: result.riskLevel.label}",
-            detailsText = details.trim(),
-            timestampMillis = result.analyzedAtMillis
-        )
 
         viewModelScope.launch {
+            val urlSignatures = runCatching {
+                signatureDao.getByType(ThreatSignatureType.URL_PATTERN.name)
+            }.getOrNull().orEmpty().ifEmpty { KnownThreatsRepository.defaultUrlSignatures() }
+
+            val result = LinkAnalyzer.analyze(rawText, urlSignatures)
+            _linkResult.value = result
+
+            val details = buildString {
+                appendLine("URL normalizada: ${result.normalizedUrl}")
+                appendLine("Esquema: ${result.scheme} | Host: ${result.host}")
+                appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
+                appendLine()
+                appendLine("Desglose de motores locales:")
+                result.engineVerdicts.forEach { verdict ->
+                    val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
+                    appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
+                }
+                appendLine()
+                appendLine("Resumen de hallazgos:")
+                result.findings.forEach { finding ->
+                    appendLine("• [${finding.severity.label}] ${finding.title}")
+                    appendLine("  ${finding.detail}")
+                    if (finding.recommendation.isNotBlank()) {
+                        appendLine("  Sugerencia: ${finding.recommendation}")
+                    }
+                }
+            }
+
+            val entity = ScanHistoryEntity(
+                category = ScanCategory.LINK.name,
+                title = "Análisis de enlace: ${result.host}",
+                target = result.normalizedUrl.ifBlank { result.rawInput },
+                riskLevel = result.riskLevel.name,
+                riskScore = result.riskScore,
+                summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${result.findings.firstOrNull()?.title ?: result.riskLevel.label}",
+                detailsText = details.trim(),
+                timestampMillis = result.analyzedAtMillis
+            )
+
             val insertedId = dao.insert(entity)
             _lastLinkHistoryRecord.value = entity.copy(id = insertedId)
         }
@@ -176,56 +216,232 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 _fileResult.value = result
-
-                val details = buildString {
-                    appendLine("Archivo: ${result.fileName}")
-                    appendLine("Tamaño: ${formatBytes(result.fileSizeBytes)} | Duración: ${result.scanDurationMs} ms")
-                    appendLine("Formato detectado: ${result.detectedFormat}")
-                    appendLine("SHA-256: ${result.sha256}")
-                    appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
-                    if (result.isApk) {
-                        appendLine("Paquete: ${result.packageName ?: "No legible"}")
-                        appendLine("Versión: ${result.versionName ?: "-"} (${result.versionCode ?: 0})")
-                        appendLine("SDK min/target: ${result.minSdk ?: "-"} / ${result.targetSdk ?: "-"}")
-                        result.certificateSha256?.let { appendLine("Certificado APK: $it") }
-                        if (result.sensitivePermissions.isNotEmpty()) {
-                            appendLine("Permisos sensibles (${result.sensitivePermissions.size}):")
-                            result.sensitivePermissions.forEach { perm ->
-                                appendLine("  - ${perm.label} (${perm.permission})")
-                            }
-                        }
-                    }
-                    appendLine()
-                    appendLine("Desglose de motores locales:")
-                    result.engineVerdicts.forEach { verdict ->
-                        val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
-                        appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
-                    }
-                    appendLine()
-                    appendLine("Hallazgos:")
-                    result.findings.forEach { finding ->
-                        appendLine("• [${finding.severity.label}] ${finding.title}")
-                        appendLine("  ${finding.detail}")
-                    }
-                }
-
-                val entity = ScanHistoryEntity(
-                    category = ScanCategory.FILE_APK.name,
-                    title = if (result.isApk) "Escaneo APK: ${result.fileName}" else "Escaneo archivo: ${result.fileName}",
-                    target = "SHA-256: ${result.sha256}",
-                    riskLevel = result.riskLevel.name,
-                    riskScore = result.riskScore,
-                    summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${formatBytes(result.fileSizeBytes)}",
-                    detailsText = details.trim(),
-                    timestampMillis = result.scannedAtMillis
-                )
-                val id = dao.insert(entity)
-                _lastFileHistoryRecord.value = entity.copy(id = id)
+                val historyRecord = buildFileHistoryEntity(result)
+                val id = dao.insert(historyRecord)
+                _lastFileHistoryRecord.value = historyRecord.copy(id = id)
             } catch (e: Exception) {
                 _fileError.value = e.message ?: "Error al escanear el archivo seleccionado."
             } finally {
                 _fileProgress.value = FileScanProgress(isScanning = false)
             }
+        }
+    }
+
+    fun scanFolder(treeUri: Uri) {
+        folderScanJob?.cancel()
+        folderScanJob = viewModelScope.launch {
+            _folderScanState.value = FolderBatchScanState(
+                isScanning = true,
+                folderName = "Explorando carpeta..."
+            )
+            try {
+                val enumeration = app.fileApkScanner.enumerateFolderFiles(treeUri)
+                if (enumeration.fileUris.isEmpty()) {
+                    _folderScanState.value = FolderBatchScanState(
+                        isScanning = false,
+                        folderName = enumeration.folderName,
+                        errorMessage = "No se encontraron archivos accesibles dentro de esta carpeta."
+                    )
+                    return@launch
+                }
+
+                _folderScanState.value = FolderBatchScanState(
+                    isScanning = true,
+                    folderName = enumeration.folderName,
+                    totalCount = enumeration.fileUris.size
+                )
+
+                val collected = mutableListOf<FileScanResult>()
+                var cleanCount = 0
+                var suspiciousCount = 0
+                var highRiskCount = 0
+
+                for (fileUri in enumeration.fileUris) {
+                    ensureActive()
+                    val result = runCatching {
+                        app.fileApkScanner.scanUri(fileUri)
+                    }.getOrNull()
+
+                    if (result != null) {
+                        collected += result
+                        when (result.riskLevel) {
+                            RiskLevel.SEGURO -> cleanCount++
+                            RiskLevel.PRECAUCION -> suspiciousCount++
+                            RiskLevel.PELIGROSO -> highRiskCount++
+                        }
+                        val sortedResults = collected.sortedByDescending { it.riskScore }
+                        _folderScanState.update {
+                            it.copy(
+                                currentFileName = result.fileName,
+                                scannedCount = it.scannedCount + 1,
+                                cleanCount = cleanCount,
+                                suspiciousCount = suspiciousCount,
+                                highRiskCount = highRiskCount,
+                                results = sortedResults
+                            )
+                        }
+                    } else {
+                        _folderScanState.update {
+                            it.copy(scannedCount = it.scannedCount + 1)
+                        }
+                    }
+                }
+
+                _folderScanState.update {
+                    it.copy(
+                        isScanning = false,
+                        currentFileName = ""
+                    )
+                }
+
+                if (collected.isNotEmpty()) {
+                    val highestRisk = when {
+                        highRiskCount > 0 -> RiskLevel.PELIGROSO
+                        suspiciousCount > 0 -> RiskLevel.PRECAUCION
+                        else -> RiskLevel.SEGURO
+                    }
+                    val maxScore = collected.maxOf { it.riskScore }
+                    val details = buildString {
+                        appendLine("Carpeta: ${enumeration.folderName}")
+                        appendLine("Archivos analizados: ${collected.size} / ${enumeration.fileUris.size}")
+                        appendLine("Limpios: $cleanCount | Sospechosos: $suspiciousCount | Alto riesgo: $highRiskCount")
+                        appendLine()
+                        collected.sortedByDescending { it.riskScore }.take(30).forEach { item ->
+                            appendLine("• [${item.riskLevel.label}] ${item.fileName} (${item.detectedEnginesCount}/${item.totalEnginesCount} motores · SHA-256 ${item.sha256.take(12)}...)")
+                        }
+                    }
+                    val batchEntity = ScanHistoryEntity(
+                        category = ScanCategory.FILE_APK.name,
+                        title = "Escaneo de carpeta: ${enumeration.folderName}",
+                        target = "${collected.size} archivos revisados",
+                        riskLevel = highestRisk.name,
+                        riskScore = maxScore,
+                        summary = "$cleanCount limpios · $suspiciousCount sospechosos · $highRiskCount alto riesgo",
+                        detailsText = details.trim(),
+                        timestampMillis = System.currentTimeMillis()
+                    )
+                    val id = dao.insert(batchEntity)
+                    _lastFileHistoryRecord.value = batchEntity.copy(id = id)
+                }
+            } catch (_: CancellationException) {
+                _folderScanState.update {
+                    it.copy(
+                        isScanning = false,
+                        wasCancelled = true,
+                        currentFileName = ""
+                    )
+                }
+            } catch (e: Exception) {
+                _folderScanState.update {
+                    it.copy(
+                        isScanning = false,
+                        currentFileName = "",
+                        errorMessage = e.message ?: "No se pudo completar el escaneo de la carpeta."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelFolderScan() {
+        folderScanJob?.cancel()
+        folderScanJob = null
+        _folderScanState.update {
+            it.copy(
+                isScanning = false,
+                wasCancelled = true,
+                currentFileName = ""
+            )
+        }
+    }
+
+    fun inspectBatchFileResult(result: FileScanResult) {
+        _fileResult.value = result
+        viewModelScope.launch {
+            val entity = buildFileHistoryEntity(result)
+            _lastFileHistoryRecord.value = entity
+        }
+    }
+
+    private fun buildFileHistoryEntity(result: FileScanResult): ScanHistoryEntity {
+        val details = buildString {
+            appendLine("Archivo: ${result.fileName}")
+            appendLine("Tamaño: ${formatBytes(result.fileSizeBytes)} | Duración: ${result.scanDurationMs} ms")
+            appendLine("Formato detectado: ${result.detectedFormat}")
+            appendLine("SHA-256: ${result.sha256}")
+            appendLine("Detección por motores: ${result.detectedEnginesCount} / ${result.totalEnginesCount} motores detectaron amenazas")
+            if (result.isApk) {
+                appendLine("Paquete: ${result.packageName ?: "No legible"}")
+                appendLine("Versión: ${result.versionName ?: "-"} (${result.versionCode ?: 0})")
+                appendLine("SDK min/target: ${result.minSdk ?: "-"} / ${result.targetSdk ?: "-"}")
+                appendLine("Componentes: ${result.activitiesCount} actividades · ${result.servicesCount} servicios · ${result.receiversCount} receptores")
+                result.certificateSha256?.let { appendLine("Certificado APK: $it") }
+                result.signerSubject?.let { appendLine("Firmante: $it") }
+                if (result.sensitivePermissions.isNotEmpty()) {
+                    appendLine("Permisos sensibles (${result.sensitivePermissions.size}):")
+                    result.sensitivePermissions.forEach { perm ->
+                        appendLine("  - ${perm.label} (${perm.permission})")
+                    }
+                }
+            }
+            appendLine()
+            appendLine("Desglose de motores locales:")
+            result.engineVerdicts.forEach { verdict ->
+                val statusTag = if (verdict.isDetected) "[${verdict.verdictLabel}]" else "[Limpio]"
+                appendLine("• ${verdict.engineName}: $statusTag — ${verdict.detail}")
+            }
+            appendLine()
+            appendLine("Hallazgos:")
+            result.findings.forEach { finding ->
+                appendLine("• [${finding.severity.label}] ${finding.title}")
+                appendLine("  ${finding.detail}")
+            }
+        }
+
+        return ScanHistoryEntity(
+            category = ScanCategory.FILE_APK.name,
+            title = if (result.isApk) "Escaneo APK: ${result.fileName}" else "Escaneo archivo: ${result.fileName}",
+            target = "SHA-256: ${result.sha256}",
+            riskLevel = result.riskLevel.name,
+            riskScore = result.riskScore,
+            summary = "${result.detectedEnginesCount}/${result.totalEnginesCount} motores · ${formatBytes(result.fileSizeBytes)}",
+            detailsText = details.trim(),
+            timestampMillis = result.scannedAtMillis
+        )
+    }
+
+    fun addToAllowlist(
+        type: TrustedItemType,
+        rawValue: String,
+        displayLabel: String,
+        note: String = ""
+    ) {
+        val normalized = AllowlistMatcher.normalizeValue(type, rawValue)
+        if (normalized.isBlank()) return
+        val key = AllowlistMatcher.buildKey(type, normalized)
+        viewModelScope.launch {
+            trustedDao.upsert(
+                TrustedItemEntity(
+                    key = key,
+                    itemType = type.name,
+                    value = normalized,
+                    displayLabel = displayLabel.trim().ifBlank { normalized },
+                    addedAtMillis = System.currentTimeMillis(),
+                    note = note.trim()
+                )
+            )
+        }
+    }
+
+    fun removeFromAllowlist(key: String) {
+        viewModelScope.launch {
+            trustedDao.deleteByKey(key)
+        }
+    }
+
+    fun clearAllowlist() {
+        viewModelScope.launch {
+            trustedDao.clearAll()
         }
     }
 

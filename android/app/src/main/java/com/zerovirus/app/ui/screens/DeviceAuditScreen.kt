@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +49,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.zerovirus.app.data.local.AllowlistMatcher
 import com.zerovirus.app.data.local.ScanHistoryEntity
 import com.zerovirus.app.data.local.ThemeMode
+import com.zerovirus.app.data.local.TrustedItemEntity
+import com.zerovirus.app.data.local.TrustedItemType
 import com.zerovirus.app.domain.model.AppAuditFilter
 import com.zerovirus.app.domain.model.AppAuditOrganizer
 import com.zerovirus.app.domain.model.DeviceAuditResult
 import com.zerovirus.app.domain.model.InstalledAppAudit
+import com.zerovirus.app.domain.model.RiskLevel
+import com.zerovirus.app.ui.components.AddToAllowlistDialog
 import com.zerovirus.app.ui.components.RiskStatusBanner
 import com.zerovirus.app.ui.components.riskColors
 
@@ -61,14 +68,19 @@ fun DeviceAuditScreen(
     isLoading: Boolean,
     result: DeviceAuditResult?,
     lastHistoryRecord: ScanHistoryEntity?,
+    trustedItems: List<TrustedItemEntity>,
     themeMode: ThemeMode,
     onRunAudit: () -> Unit,
+    onAddToAllowlist: (TrustedItemType, String, String, String) -> Unit,
+    onRemoveFromAllowlist: (String) -> Unit,
+    onNavigateAllowlist: () -> Unit,
     onExportRecord: (ScanHistoryEntity) -> Unit
 ) {
     val context = LocalContext.current
     var selectedFilter by rememberSaveable(result?.auditedAtMillis) {
         mutableStateOf(AppAuditFilter.ALL)
     }
+    var appPendingTrust by remember { mutableStateOf<InstalledAppAudit?>(null) }
 
     val categoryCounts = remember(result) {
         AppAuditOrganizer.countByFilter(result?.flaggedApps.orEmpty())
@@ -243,11 +255,21 @@ fun DeviceAuditScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Apps instaladas con permisos sensibles (${result.flaggedApps.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Apps instaladas con permisos sensibles (${result.flaggedApps.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onNavigateAllowlist) {
+                            Text("Lista blanca (${trustedItems.size})")
+                        }
+                    }
 
                     if (result.flaggedApps.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -336,8 +358,10 @@ fun DeviceAuditScreen(
                     }
 
                     items(group.apps, key = { "${group.id}_${it.packageName}" }) { appAudit ->
+                        val trustedMatch = AllowlistMatcher.matchApp(appAudit.packageName, trustedItems)
                         AuditedAppCard(
                             appAudit = appAudit,
+                            trustedMatch = trustedMatch,
                             themeMode = themeMode,
                             onInspectPermissions = {
                                 runCatching {
@@ -346,6 +370,10 @@ fun DeviceAuditScreen(
                                     }
                                     context.startActivity(intent)
                                 }
+                            },
+                            onTrustApp = { appPendingTrust = appAudit },
+                            onRemoveTrust = {
+                                if (trustedMatch != null) onRemoveFromAllowlist(trustedMatch.key)
                             }
                         )
                     }
@@ -353,15 +381,36 @@ fun DeviceAuditScreen(
             }
         }
     }
+
+    appPendingTrust?.let { targetApp ->
+        AddToAllowlistDialog(
+            title = "Confiar en ${targetApp.appName}",
+            targetValue = targetApp.packageName,
+            onDismiss = { appPendingTrust = null },
+            onConfirm = { note ->
+                onAddToAllowlist(
+                    TrustedItemType.PACKAGE_NAME,
+                    targetApp.packageName,
+                    targetApp.appName,
+                    note
+                )
+                appPendingTrust = null
+            }
+        )
+    }
 }
 
 @Composable
 private fun AuditedAppCard(
     appAudit: InstalledAppAudit,
+    trustedMatch: TrustedItemEntity?,
     themeMode: ThemeMode,
-    onInspectPermissions: () -> Unit
+    onInspectPermissions: () -> Unit,
+    onTrustApp: () -> Unit,
+    onRemoveTrust: () -> Unit
 ) {
     val (accent, container) = riskColors(appAudit.riskLevel, themeMode)
+    val (safeAccent, safeContainer) = riskColors(RiskLevel.SEGURO, themeMode)
     val originLabel = if (appAudit.isSystemApp) "Sistema / Preinstalada" else "App de usuario"
 
     Card(
@@ -403,16 +452,45 @@ private fun AuditedAppCard(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = originLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (trustedMatch != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(safeContainer)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "Confiable (Lista Blanca)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = safeAccent
+                        )
+                    }
+                }
+            }
+
+            if (trustedMatch != null && trustedMatch.note.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = originLabel,
+                    text = "Nota lista blanca: ${trustedMatch.note}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = safeAccent
                 )
             }
 
@@ -434,10 +512,30 @@ private fun AuditedAppCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = onInspectPermissions) {
-                Icon(Icons.Rounded.OpenInNew, contentDescription = null)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Revisar permisos de la app")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onInspectPermissions,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Revisar permisos de la app")
+                }
+
+                if (trustedMatch == null) {
+                    FilledTonalButton(onClick = onTrustApp) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Confiar")
+                    }
+                } else {
+                    TextButton(onClick = onRemoveTrust) {
+                        Text("Quitar confianza")
+                    }
+                }
             }
         }
     }

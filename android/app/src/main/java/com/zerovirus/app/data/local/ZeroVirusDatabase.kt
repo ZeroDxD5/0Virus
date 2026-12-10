@@ -6,15 +6,25 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @Database(
-    entities = [ScanHistoryEntity::class, WifiNetworkEntity::class],
-    version = 2,
+    entities = [
+        ScanHistoryEntity::class,
+        WifiNetworkEntity::class,
+        TrustedItemEntity::class,
+        ThreatSignatureEntity::class
+    ],
+    version = 3,
     exportSchema = false
 )
 abstract class ZeroVirusDatabase : RoomDatabase() {
     abstract fun scanHistoryDao(): ScanHistoryDao
     abstract fun wifiNetworkDao(): WifiNetworkDao
+    abstract fun trustedItemDao(): TrustedItemDao
+    abstract fun threatSignatureDao(): ThreatSignatureDao
 
     companion object {
         @Volatile
@@ -40,6 +50,39 @@ abstract class ZeroVirusDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trusted_allowlist` (
+                        `key` TEXT NOT NULL,
+                        `itemType` TEXT NOT NULL,
+                        `value` TEXT NOT NULL,
+                        `displayLabel` TEXT NOT NULL,
+                        `addedAtMillis` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL,
+                        PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `threat_signatures` (
+                        `id` TEXT NOT NULL,
+                        `signatureType` TEXT NOT NULL,
+                        `pattern` TEXT NOT NULL,
+                        `familyName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `isPreloaded` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZeroVirusDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -47,7 +90,24 @@ abstract class ZeroVirusDatabase : RoomDatabase() {
                     ZeroVirusDatabase::class.java,
                     "zerovirus_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(object : Callback() {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                INSTANCE?.threatSignatureDao()
+                                    ?.insertAll(KnownThreatsRepository.defaultThreatSignatureEntities())
+                            }
+                        }
+
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                INSTANCE?.threatSignatureDao()
+                                    ?.insertAll(KnownThreatsRepository.defaultThreatSignatureEntities())
+                            }
+                        }
+                    })
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
